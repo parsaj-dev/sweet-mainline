@@ -8,7 +8,7 @@
 #   sh charge-profile.sh fcc <mA>             battery charge current only
 #   sh charge-profile.sh watch [N]            one CSV line every N s (default 5)
 #
-# Profiles (contrib/power/0023 PD sets, 0026 FCC, 0027 2.0 A ceiling):
+# Profiles (kernel patches: 0023 PD sets, 0026 FCC, 0027 2.0 A ceiling):
 #   fast      PD 5 V/3 A + 9 V/2 A (18 W), battery 2.0 A
 #   standard  PD 5 V/3 A (15 W),           battery 1.5 A
 #   gentle    PD 5 V/1.5 A (7.5 W),        battery 1.0 A

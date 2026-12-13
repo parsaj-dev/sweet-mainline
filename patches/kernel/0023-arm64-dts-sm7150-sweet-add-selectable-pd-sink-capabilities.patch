@@ -31,7 +31,7 @@ a capabilities node exists TCPM reads both PDO lists from every set and
 ignores the connector-level ones. No 12 V and no PPS, because the charger
 only accepts 5-9 V (qcom_smbx, next patches).
 
-scripts/power/charge-profile.sh maps the profile names to the pdN devices
+tools/charge-profile.sh in this repository maps the profile names to the pdN devices
 by their sink PDOs.
 
 Compile-checked (W=1); the decompiled DTB carries the three sets.

@@ -16,10 +16,14 @@ It is an overlay on the [sm7150-mainline](https://github.com/sm7150-mainline/lin
 | **9 V USB PD charging** | seen on the phone | 9 V / 2 A contract holds. Root cause was an unknown charge pump chip (LN8000) cutting the input above 6.5 V. [Write-up](docs/charging-9v-ln8000.md) |
 | **Cameras** (front, ultrawide, macro) | seen on the phone | Raw capture and libcamera. New regulator driver, real power rails, and a missing clock. [Write-up](docs/cameras.md) |
 | **Calls with audio** | seen on the phone | Both directions, speakerphone, mute. Kernel driver ported from msm8916-mainline and surya-pmos; device tree, audio profile and two callaudiod fixes are new. [Write-up](docs/calls.md) |
-| Charging and fuel gauge | seen on the phone | Charges to a 4.40 V float and reports Full; gauge counts charge. |
-| Speakers, headphones, bottom mic | seen on the phone | AW88263S amplifiers, WCD9375 codec. |
+| Charging and fuel gauge | seen on the phone | Charges to a 4.40 V float and reports Full; gauge counts charge. Gauge accuracy over a full discharge was not checked. |
+| Speakers, headphones, bottom mic | seen on the phone | AW88263S amplifiers, WCD9375 codec. Headset mic and top mic not tested. |
 | Sensors | seen on the phone | Accelerometer, light, compass. Needs a patched hexagonrpcd (not in this repo yet). |
-| Haptics, torch, thermistors, IR | mixed | See the patch list. |
+| Haptics, torch, thermistors | seen on the phone | Vibration felt, torch lit, five board thermistors read room temperature. |
+| Brightness slider glitch | seen on the phone | The DSI host reprogrammed its link clocks on every command; fixed in 0054. |
+| Bypass charging | seen on the phone | `charge_behaviour = inhibit-charge`: the input carries the load, the battery rests. |
+| IR blaster | binds only | `/dev/lirc0` is there; nothing was ever sent at a receiver. |
+| Idle states, touch power-down | not shown | 0040-0042 run on the phone, but no saving was measured. |
 
 Write-ups for the rows without a link are still to come.
 
@@ -36,9 +40,9 @@ were disproved on the phone (0048, 0049).
 | 0012-0013, 0020-0021, 0028-0031 | speakers, codec, microphones |
 | 0023-0027, 0050, 0053, 0055 | USB PD, 9 V, LN8000, charge control |
 | 0032-0036 | voice calls |
-| 0040-0042 | idle states, touch power |
+| 0040-0042 | idle states, touch power (no measured gain yet) |
 | 0044-0047 | haptics, IR, flash LED, thermistors |
-| 0051, 0054 | display |
+| 0051, 0054 | GPU memory bandwidth vote, display (DSI link clocks) |
 
 Each patch header says what it changes and how far it was tested. Kernel config needed on
 top of the postmarketOS `qcom-sm7150` config:
@@ -54,6 +58,16 @@ CONFIG_CHARGER_LN8000=m
 
 Other directories: `patches/callaudiod/`, `patches/libcamera/`, `userspace/ucm2/` (ALSA
 UCM profiles), `tools/` (capture and charging scripts).
+
+## Known gaps
+
+- Suspend: s2idle resets the phone as soon as a CPU powers down inside it. The phone runs
+  with suspend masked. Cause not found.
+- The 108 MP main camera (S5KHM2) and the depth sensor have no mainline driver.
+- Wired headset in calls: the DSP route for it does not exist in the driver yet.
+- IMX471 digital gain: the backport in 0002 lacks an upstream fix (`3bfba69ee8f9`).
+- Hardware video decode works here through an out-of-tree driver that is not in this
+  repository yet.
 
 ## Overlap with other work
 
@@ -91,5 +105,5 @@ not accept AI-assisted contributions. Please don't forward it there on my behalf
 
 Patches carry the licence of the code they change (kernel: GPL-2.0-only; callaudiod:
 GPL-3.0-or-later; libcamera: LGPL-2.1-or-later). Third-party patches keep their authors'
-terms and sign-offs. Everything else in this repository: MIT, unless a file says
-otherwise.
+terms and sign-offs. The UCM profiles are BSD-3-Clause like alsa-ucm-conf. Everything
+else in this repository is MIT. [LICENSE](LICENSE) has the details.

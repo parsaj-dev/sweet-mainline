@@ -26,7 +26,7 @@ Effects: the charger now starts at min(1.95 A, max) = 1.95 A instead of
 1.5 A. qcom_smbx uses the battery maximum as its DCP input limit, so a
 BC1.2 DCP gets 2.0 A (AICL backs off on a weaker adapter). Userspace can
 lower the charge current through constant_charge_current
-(scripts/power/charge-profile.sh).
+(tools/charge-profile.sh in this repository).
 
 Depends on the qcom_smbx FCC patch: without its cold-zone limit this
 patch raises the current between ~0 and ~15 C too.

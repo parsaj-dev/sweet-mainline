@@ -6,9 +6,8 @@ sweet's Lion Semiconductor LN8000 2:1 charge pump (i2c9 0x51, device id
 0x42) sits on the USB input with a VAC over-voltage protection that powers
 up at 6.5 V. During a 5 -> 9 V USB PD transition it opens the input switch
 ~50 ms into SNK_TRANSITION_SINK, so the source sees VBUS drop and hard
-resets: 9 V PD never holds. Until now a boot oneshot
-(contrib/power/ln8000, sweet-ln8000-ovp.service) poked GLITCH_CTRL over
-i2c-dev. Mainline has no LN8000 driver.
+resets: 9 V PD never holds. Until now a boot oneshot service poked
+GLITCH_CTRL over i2c-dev. Mainline has no LN8000 driver.
 
 Add a minimal i2c driver: check the id, then program GLITCH_CTRL[3:2]
 (0 = 6.5 V, 1 = 11 V, 2 = 12 V, 3 = 13 V) from the optional
