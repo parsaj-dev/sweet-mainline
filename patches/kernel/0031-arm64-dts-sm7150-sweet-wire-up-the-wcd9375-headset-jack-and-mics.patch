@@ -1,0 +1,286 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Parsa Jafari <parsajfri42@gmail.com>
+Date: Sat, 26 Sep 2026 17:15:00 -0400
+Subject: [PATCH] arm64: dts: qcom: sm7150-xiaomi-sweet: wire up the WCD9375
+ headset jack and mics
+
+The Redmi Note 10 Pro's card today has one link, Primary MI2S to the
+AW88263S amps. Its 3.5 mm jack and both internal mics hang off a
+WCD9375 on the LPASS SoundWire buses (0030), so there is no capture
+device and no headphone output.
+
+Everything here comes from the stock DT (dtbo entry 19, which is
+sweet-audio-overlay.dtsi on top of sm6150/sdmmagpie-audio-overlay.dtsi)
+and the stock mixer paths (vendor /etc/mixer_paths_idp.xml plus
+Xiaomi's mixer_paths_overlay_static.xml):
+
+ - codec: qcom,wcd937x-codec with slaves at SoundWire unique id 3 (TX,
+   0x01170223) and 4 (RX, 0x01170224); reset on LPI gpio24, which is
+   lpass_tlmm gpio6 here
+ - supplies: L10A for rxtx and px, L15A for buck, BOB for mic bias.
+   Downstream asks 1.8 V of L10A/L15A; on r62 they sit at 1.72 V and
+   1.696 V (the common dtsi's floors), so raise the floors to 1.8 V.
+   Both maxima stay as they are.
+ - micbias 1-3 at 2750 mV (Xiaomi overrides the sm6150 1800)
+ - mics: main (bottom) = AMIC1 -> ADC1 on MIC BIAS1; headset = AMIC2 ->
+   ADC2 mux INP2 on MIC BIAS2 (MBHC's bias); top = AMIC3 -> ADC2 mux
+   INP3 on MIC BIAS3. The TX macro sees ADC1 on SWR_ADC0 and ADC2 on
+   SWR_ADC2 (downstream routing "TX SWR_ADC0"/"ADC1_OUTPUT",
+   "TX SWR_ADC2"/"ADC2_OUTPUT", and mixer path amic2/amic3 use
+   "TX SMIC MUX0" = ADC2)
+ - MBHC: qcom,msm-mbhc-hphl-swh = <1> and -gnd-swh = <1>. Mainline's
+   wcd_dt_parse_mbhc_data() sets those bits when the *-normally-closed
+   properties are absent, so neither is set. No us-euro GPIO exists.
+   The button thresholds are the Qualcomm reference values; sweet's
+   machine driver source was not available to confirm them.
+ - SoundWire port map: downstream qcom,tx_swr_ch_map and swr-port-mapping
+   put codec TX port 1 (ADC1) on master port 2, TX port 2 (ADC2/3) on
+   master port 3, DMIC/MBHC on 4 and 5. That is <2 3 4 5>, not the <2 2
+   3 4> of the binding example (which surya uses and which only covers
+   ADC1 there). 11 channel entries, matching the driver's table (see
+   0029 for what 12 does).
+ - earpiece: not a WCD output. Stock "handset" is
+   aw_dev_0_prof = Receiver on the top amp, which the existing UCM
+   already models.
+
+Card: back ends RX_CODEC_DMA_RX_0 (headphones) and TX_CODEC_DMA_TX_3
+(all capture), the ports the stock card uses too
+(msm-dai-cdc-dma-dev.45104/45111). sm8250.c hooks the jack up to the
+codec on the TX link. Three new front ends, one per path, laid out like
+the upstream QCM6490-IDP UCM so every DSP route can stay on and UCM only
+switches codec controls: MultiMedia2 (capture, internal mic),
+MultiMedia3 (playback, headphones), MultiMedia4 (capture, headset mic).
+MultiMedia1 stays the amps' front end. q6asm-dai does not set
+use_dai_pcm_id, so ALSA device numbers follow the DAI-link order, and
+the merged /sound node lists these links after the speaker back end:
+expect hw:0,0 (MM1), hw:0,2 (MM2), hw:0,3 (MM3), hw:0,4 (MM4). Any
+link added later (contrib/voice 0036's CS-Voice) lands after them.
+
+The sound node has no label, so it is extended with &{/sound}; the
+hunk sits after &remoteproc_mpss so it does not collide with appends at
+the end of the file.
+
+WARNING for testing: all of this joins the one existing card. If any
+of the macros, the SoundWire buses or the codec fails to probe, the
+whole card defers and the speaker link disappears with it. This needs
+0028 (built-in pinctrl) in the running kernel; the DTB alone is not
+enough.
+
+Verification: the DTB builds at W=1 with no new warnings. dtbs_check
+complains about the tx-port-mapping value 5 and the 11-entry channel map
+(the binding allows ports 1-4 and wants 12 entries), about the missing
+micbias4 (the WCD9375 has three) and about the macros' missing dcodec
+clock. NOT verified on hardware.
+---
+ arch/arm64/boot/dts/qcom/sm7150-xiaomi-sweet.dts | 199 +++++++++++++++++++++++
+ 1 file changed, 199 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/qcom/sm7150-xiaomi-sweet.dts b/arch/arm64/boot/dts/qcom/sm7150-xiaomi-sweet.dts
+--- a/arch/arm64/boot/dts/qcom/sm7150-xiaomi-sweet.dts
++++ b/arch/arm64/boot/dts/qcom/sm7150-xiaomi-sweet.dts
+@@ -269,6 +269,205 @@
+ 	firmware-name = "qcom/sm7150/xiaomi/sweet/modem.mbn";
+ };
+ 
++/*
++ * WCD9375 (wcd937x) codec on the LPASS SoundWire buses: 3.5 mm jack
++ * (HPH L/R out, headset mic, MBHC) and the two internal analogue mics.
++ * The earpiece is not here: stock drives it with the top AW88263S amp in
++ * its Receiver profile (mixer_paths_overlay_static.xml "handset"), so it
++ * stays on the Primary MI2S link.
++ *
++ * From stock (dtbo entry 19 / sweet-audio-overlay.dtsi, mixer paths):
++ *   AMIC1 -> ADC1, MIC BIAS1: bottom (main) mic   ("main-mic" = amic1)
++ *   AMIC2 -> ADC2 INP2, MIC BIAS2: headset mic    ("headset-mic" = amic2)
++ *   AMIC3 -> ADC2 INP3, MIC BIAS3: top mic        ("top-mic" = amic3)
++ *   micbias 1-3 = 2750 mV; supplies L10A (rxtx, px), L15A (buck),
++ *   BOB (mic bias); reset LPI gpio24 (= lpass_tlmm gpio6 here);
++ *   qcom,msm-mbhc-hphl-swh = <1>, qcom,msm-mbhc-gnd-swh = <1>, which in
++ *   mainline means neither *-normally-closed property; no US/Euro switch.
++ */
++/ {
++	wcd9375: audio-codec {
++		compatible = "qcom,wcd9375-codec", "qcom,wcd9370-codec";
++
++		pinctrl-0 = <&wcd9375_reset_active>;
++		pinctrl-names = "default";
++
++		reset-gpios = <&lpass_tlmm 6 GPIO_ACTIVE_LOW>;
++
++		vdd-buck-supply = <&vreg_l15a_1p8>;
++		vdd-rxtx-supply = <&vreg_l10a_1p8>;
++		vdd-px-supply = <&vreg_l10a_1p8>;
++		vdd-mic-bias-supply = <&vreg_bob>;
++
++		qcom,micbias1-microvolt = <2750000>;
++		qcom,micbias2-microvolt = <2750000>;
++		qcom,micbias3-microvolt = <2750000>;
++
++		/* QCOM reference thresholds (not read from sweet's machine driver) */
++		qcom,mbhc-buttons-vthreshold-microvolt = <75000 150000 237000 500000
++							  500000 500000 500000 500000>;
++
++		qcom,rx-device = <&wcd9375_rx>;
++		qcom,tx-device = <&wcd9375_tx>;
++
++		#sound-dai-cells = <1>;
++	};
++};
++
++&{/sound} {
++	audio-routing = "IN1_HPHL", "HPHL_OUT",
++			"IN2_HPHR", "HPHR_OUT",
++			"AMIC1", "MIC BIAS1",
++			"AMIC2", "MIC BIAS2",
++			"AMIC3", "MIC BIAS3",
++			"TX SWR_ADC0", "ADC1_OUTPUT",
++			"TX SWR_ADC2", "ADC2_OUTPUT";
++
++	/*
++	 * One front end per path, as the upstream QCM6490-IDP UCM does, so
++	 * every route can stay enabled and the UCM devices only switch codec
++	 * controls. q6asm numbers PCMs in link order, so expect hw:0,0 amps
++	 * (MM1), hw:0,2 internal mic, hw:0,3 headphones, hw:0,4 headset mic.
++	 */
++	mm2-dai-link {
++		link-name = "MultiMedia2";
++
++		cpu {
++			sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA2>;
++		};
++	};
++
++	mm3-dai-link {
++		link-name = "MultiMedia3";
++
++		cpu {
++			sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA3>;
++		};
++	};
++
++	mm4-dai-link {
++		link-name = "MultiMedia4";
++
++		cpu {
++			sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA4>;
++		};
++	};
++
++	wcd-playback-dai-link {
++		link-name = "WCD Playback";
++
++		cpu {
++			sound-dai = <&q6afedai RX_CODEC_DMA_RX_0>;
++		};
++
++		platform {
++			sound-dai = <&q6routing>;
++		};
++
++		codec {
++			sound-dai = <&wcd9375 0>, <&swr1 0>, <&lpass_rx_macro 0>;
++		};
++	};
++
++	wcd-capture-dai-link {
++		link-name = "WCD Capture";
++
++		cpu {
++			sound-dai = <&q6afedai TX_CODEC_DMA_TX_3>;
++		};
++
++		platform {
++			sound-dai = <&q6routing>;
++		};
++
++		codec {
++			sound-dai = <&wcd9375 1>, <&swr2 0>, <&lpass_tx_macro 0>;
++		};
++	};
++};
++
++&lpass_rx_macro {
++	status = "okay";
++};
++
++&lpass_tx_macro {
++	status = "okay";
++};
++
++&lpass_va_macro {
++	status = "okay";
++};
++
++&q6asmdai {
++	dai@1 {
++		reg = <MSM_FRONTEND_DAI_MULTIMEDIA2>;
++		direction = <Q6ASM_DAI_TX>;
++	};
++
++	dai@2 {
++		reg = <MSM_FRONTEND_DAI_MULTIMEDIA3>;
++		direction = <Q6ASM_DAI_RX>;
++	};
++
++	dai@3 {
++		reg = <MSM_FRONTEND_DAI_MULTIMEDIA4>;
++		direction = <Q6ASM_DAI_TX>;
++	};
++};
++
++&swr1 {
++	status = "okay";
++
++	wcd9375_rx: codec@0,4 {
++		compatible = "sdw20217010a00";
++		reg = <0 4>;
++
++		/*
++		 * RX ports 1-5 (HPH, CLSH, COMP, LO, DSD) <-> SWR1 ports 1-5,
++		 * channels in the driver's order hph_l, hph_r, clsh, comp_l,
++		 * comp_r, lo, dsd_l, dsd_r (downstream qcom,rx_swr_ch_map).
++		 */
++		qcom,rx-port-mapping = <1 2 3 4 5>;
++		qcom,rx-channel-mapping = /bits/ 8 <1 2 1 1 2 1 1 2>;
++	};
++};
++
++&swr2 {
++	status = "okay";
++
++	wcd9375_tx: codec@0,3 {
++		compatible = "sdw20217010a00";
++		reg = <0 3>;
++
++		/*
++		 * Downstream qcom,tx_swr_ch_map + swr-port-mapping:
++		 *   TX port 1 (ADC1)             -> SWR2 port 2 ch 1 (macro ADC0)
++		 *   TX port 2 (ADC2, ADC3)       -> SWR2 port 3 ch 1/2 (ADC2/ADC3)
++		 *   TX port 3 (DMIC0/1, MBHC)    -> SWR2 port 4
++		 *   TX port 4 (DMIC2-5)          -> SWR2 port 5
++		 * SWR2 port 1 is PCM_OUT and carries no mic data. Channels are
++		 * in the driver's order adc1, adc2, adc3, dmic0, dmic1, mbhc,
++		 * dmic2 .. dmic6 (11 entries, the size of its table). The DMIC
++		 * entries follow the driver's slave-port layout; sweet has no
++		 * DMICs.
++		 */
++		qcom,tx-port-mapping = <2 3 4 5>;
++		qcom,tx-channel-mapping = /bits/ 8 <1 1 2 1 2 3 3 4 1 2 3>;
++	};
++};
++
++/*
++ * The codec wants 1.8 V on both rails (downstream cdc-vdd-*-voltage); the
++ * shared constraint floors leave them at 1.72 V / 1.696 V (read on r62).
++ */
++&vreg_l10a_1p8 {
++	regulator-min-microvolt = <1800000>;
++};
++
++&vreg_l15a_1p8 {
++	regulator-min-microvolt = <1800000>;
++};
++
+ &sdhc_2 {
+ 	status = "okay";
+ };

@@ -1,0 +1,257 @@
+From: Parsa Jafari <parsajfri42@gmail.com>
+Date: Sat, 26 Sep 2026 17:00:00 -0600
+Subject: [PATCH] Input: goodix_gtx8 - power the controller down with the panel
+
+The driver only powers the IC down on system suspend. With the screen
+blanked but the system awake (phosh blanks on the power key and does not
+suspend), the GT9896 keeps scanning and interrupting behind the dark
+panel: measured on sweet with the panel off, 62 goodix IRQs and 256
+i2c-geni IRQs in 10 s, each one waking a CPU out of deep idle.
+
+Add DRM panel-follower support, like i2c-hid: when the touchscreen node
+has a "panel" phandle, power the IC off in panel_unpreparing() and back
+on from a work item in panel_prepared() (power-on takes ~400 ms, so it
+must not block the panel). System sleep callbacks become no-ops for a
+follower, since the panel's own unprepare already powers us down.
+Release all contacts when power goes away so userspace doesn't see a
+stuck touch. Track the powered state under a mutex so the probe-time
+panel_prepared() call and the devm power-off action stay balanced.
+
+Without a "panel" property nothing changes.
+
+The follower API lives in DRM core, so add "depends on DRM || !DRM".
+
+Compile-checked (W=1). Unverified on hw.
+---
+diff --git a/drivers/input/touchscreen/Kconfig b/drivers/input/touchscreen/Kconfig
+--- a/drivers/input/touchscreen/Kconfig
++++ b/drivers/input/touchscreen/Kconfig
+@@ -432,6 +432,8 @@
+ config TOUCHSCREEN_GOODIX_GTX8
+ 	tristate "Goodix GTX8 touchscreen"
+ 	depends on I2C
++	# Calls into the DRM panel follower API, so it can't be 'y' if DRM=m
++	depends on DRM || !DRM
+ 	select REGMAP_I2C
+ 	help
+ 	  Say Y here if you have a Goodix GTX8 IC connected to
+diff --git a/drivers/input/touchscreen/goodix_gtx8.c b/drivers/input/touchscreen/goodix_gtx8.c
+--- a/drivers/input/touchscreen/goodix_gtx8.c
++++ b/drivers/input/touchscreen/goodix_gtx8.c
+@@ -12,6 +12,7 @@
+  * Normandy / Yellowstone ICs.
+  * Pen support is also missing.
+  */
++#include <linux/devm-helpers.h>
+ #include <linux/gpio/consumer.h>
+ #include <linux/i2c.h>
+ #include <linux/input.h>
+@@ -397,30 +398,115 @@
+ 	regulator_disable(cd->vddio);
+ }
+ 
+-static int goodix_gtx8_suspend(struct device *dev)
++static void goodix_gtx8_suspend_locked(struct goodix_gtx8_core *cd)
+ {
+-	struct goodix_gtx8_core *cd = dev_get_drvdata(dev);
++	lockdep_assert_held(&cd->power_lock);
++
++	if (!cd->powered)
++		return;
+ 
+ 	disable_irq(cd->irq);
+ 	goodix_gtx8_power_off(cd);
++	cd->powered = false;
+ 
+-	return 0;
++	/* Release any contact that was down when power went away */
++	goodix_gtx8_report_state(cd, 0, NULL);
+ }
+ 
+-static int goodix_gtx8_resume(struct device *dev)
++static int goodix_gtx8_resume_locked(struct goodix_gtx8_core *cd)
+ {
+-	struct goodix_gtx8_core *cd = dev_get_drvdata(dev);
+ 	int error;
+ 
++	lockdep_assert_held(&cd->power_lock);
++
++	if (cd->powered)
++		return 0;
++
+ 	error = goodix_gtx8_power_on(cd);
+ 	if (error)
+ 		return error;
+ 
++	cd->powered = true;
+ 	enable_irq(cd->irq);
+ 
+ 	return 0;
+ }
+ 
++static int goodix_gtx8_suspend(struct device *dev)
++{
++	struct goodix_gtx8_core *cd = dev_get_drvdata(dev);
++
++	/* The panel's unprepare powers us down; nothing to do here */
++	if (cd->is_panel_follower)
++		return 0;
++
++	mutex_lock(&cd->power_lock);
++	goodix_gtx8_suspend_locked(cd);
++	mutex_unlock(&cd->power_lock);
++
++	return 0;
++}
++
++static int goodix_gtx8_resume(struct device *dev)
++{
++	struct goodix_gtx8_core *cd = dev_get_drvdata(dev);
++	int error;
++
++	if (cd->is_panel_follower)
++		return 0;
++
++	mutex_lock(&cd->power_lock);
++	error = goodix_gtx8_resume_locked(cd);
++	mutex_unlock(&cd->power_lock);
++
++	return error;
++}
++
++static void goodix_gtx8_panel_resume_work(struct work_struct *work)
++{
++	struct goodix_gtx8_core *cd =
++		container_of(work, struct goodix_gtx8_core, panel_resume_work);
++	int error;
++
++	mutex_lock(&cd->power_lock);
++	error = goodix_gtx8_resume_locked(cd);
++	mutex_unlock(&cd->power_lock);
++
++	if (error)
++		dev_err(cd->dev, "power on after panel prepare failed: %d\n",
++			error);
++}
++
++static int goodix_gtx8_panel_prepared(struct drm_panel_follower *follower)
++{
++	struct goodix_gtx8_core *cd =
++		container_of(follower, struct goodix_gtx8_core, panel_follower);
++
++	/* Power on takes ~400 ms, don't hold up the panel for it */
++	schedule_work(&cd->panel_resume_work);
++
++	return 0;
++}
++
++static int goodix_gtx8_panel_unpreparing(struct drm_panel_follower *follower)
++{
++	struct goodix_gtx8_core *cd =
++		container_of(follower, struct goodix_gtx8_core, panel_follower);
++
++	cancel_work_sync(&cd->panel_resume_work);
++
++	mutex_lock(&cd->power_lock);
++	goodix_gtx8_suspend_locked(cd);
++	mutex_unlock(&cd->power_lock);
++
++	return 0;
++}
++
++static const struct drm_panel_follower_funcs goodix_gtx8_panel_follower_funcs = {
++	.panel_prepared = goodix_gtx8_panel_prepared,
++	.panel_unpreparing = goodix_gtx8_panel_unpreparing,
++};
++
+ EXPORT_GPL_SIMPLE_DEV_PM_OPS(goodix_gtx8_pm_ops, goodix_gtx8_suspend,
+ 			     goodix_gtx8_resume);
+ 
+@@ -428,7 +514,11 @@
+ {
+ 	struct goodix_gtx8_core *cd = data;
+ 
+-	goodix_gtx8_power_off(cd);
++	mutex_lock(&cd->power_lock);
++	if (cd->powered)
++		goodix_gtx8_power_off(cd);
++	cd->powered = false;
++	mutex_unlock(&cd->power_lock);
+ }
+ 
+ static int goodix_gtx8_probe(struct i2c_client *client)
+@@ -449,6 +539,11 @@
+ 	cd->irq = client->irq;
+ 	cd->regmap = regmap;
+ 	cd->ic_data = i2c_get_match_data(client);
++	cd->is_panel_follower = drm_is_panel_follower(cd->dev);
++
++	error = devm_mutex_init(cd->dev, &cd->power_lock);
++	if (error)
++		return error;
+ 
+ 	cd->event_buffer =
+ 		devm_kzalloc(cd->dev, cd->ic_data->event_size, GFP_KERNEL);
+@@ -476,6 +571,7 @@
+ 		dev_err(cd->dev, "failed power on");
+ 		return error;
+ 	}
++	cd->powered = true;
+ 
+ 	error = devm_add_action_or_reset(cd->dev, goodix_gtx8_power_off_act,
+ 					 cd);
+@@ -504,6 +600,26 @@
+ 
+ 	dev_set_drvdata(cd->dev, cd);
+ 
++	/*
++	 * With a "panel" phandle, power the controller off while the panel is
++	 * off instead of letting it scan (and interrupt) behind a blank
++	 * screen. In a normal boot the panel is already prepared here, so the
++	 * immediate panel_prepared() call finds us powered and does nothing.
++	 */
++	if (cd->is_panel_follower) {
++		error = devm_work_autocancel(cd->dev, &cd->panel_resume_work,
++					     goodix_gtx8_panel_resume_work);
++		if (error)
++			return error;
++
++		cd->panel_follower.funcs = &goodix_gtx8_panel_follower_funcs;
++		error = devm_drm_panel_add_follower(cd->dev,
++						    &cd->panel_follower);
++		if (error)
++			return dev_err_probe(cd->dev, error,
++					     "failed to follow panel\n");
++	}
++
+ 	dev_dbg(cd->dev,
+ 		"Goodix GT%c%c%c%c Touchscreen Controller, Version %d.%d.%d.%d\n",
+ 		cd->fw_version.product_id[0], cd->fw_version.product_id[1],
+diff --git a/drivers/input/touchscreen/goodix_gtx8.h b/drivers/input/touchscreen/goodix_gtx8.h
+--- a/drivers/input/touchscreen/goodix_gtx8.h
++++ b/drivers/input/touchscreen/goodix_gtx8.h
+@@ -2,6 +2,10 @@
+ #ifndef __GOODIX_GTX8_H__
+ #define __GOODIX_GTX8_H__
+ 
++#include <drm/drm_panel.h>
++#include <linux/mutex.h>
++#include <linux/workqueue.h>
++
+ #define GOODIX_GTX8_NORMAL_RESET_DELAY_MS	100
+ #define GOODIX_GTX8_POWER_ON_DELAY_MS		300
+ 
+@@ -132,6 +136,13 @@
+ 	int irq;
+ 	const struct goodix_gtx8_ic_data *ic_data;
+ 	u8 *event_buffer;
++
++	/* Power sequencing with the display panel ("panel" DT property) */
++	struct drm_panel_follower panel_follower;
++	struct work_struct panel_resume_work;
++	struct mutex power_lock; /* protects @powered and the IRQ enable depth */
++	bool is_panel_follower;
++	bool powered;
+ };
+ 
+ #endif

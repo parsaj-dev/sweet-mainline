@@ -1,0 +1,240 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Parsa Jafari <parsajfri42@gmail.com>
+Date: Fri, 26 Sep 2026 14:02:00 -0600
+Subject: [PATCH] power: supply: qcom_smbx: take the input current limit from
+ Type-C
+
+The input current limit only ever came from BC1.2 detection (APSD), so a
+PD or Type-C Rp 3.0 A source that APSD calls SDP stays at 500 mA. Seen on
+sweet (r53) on a laptop port: TCPM had a PD contract
+(power_operation_mode usb_power_delivery; its power supply online at 5 V
+/ 3 A) while the charger stayed at SDP 500 mA and drew 502 mA.
+
+Follow the mainline pattern (bq257xx): the charger lists the TCPM power
+supply in power-supplies. On external_power_changed, and after APSD, the
+driver sets the input limit to the larger of the APSD limit and the Type-C
+CURRENT_MAX, capped at 3 A (sweet downstream qcom,usb-icl-ua). The hardware
+re-applies its own APSD limit unless ICL_OVERRIDE_AFTER_APSD is set, so the
+driver sets that bit while the Type-C limit is the higher one (downstream
+SW_OVERRIDE_HC_MODE). It clears the bit when that stops being true and on
+unplug, so a plain USB host after a PD charger starts from the hardware's
+500 mA again. AICL stays enabled and still backs off if VBUS collapses.
+
+sweet: link pm6150_charger to pm6150_typec. The charger now waits for the
+TCPM power supply to register before it probes; TCPM and the qcom PMIC
+Type-C driver are built in (=y), so that happens first.
+
+Only 5 V: the sink PDO in the DT is still 5 V / 3 A.
+Seen on hw (sweet, r62, 2026-09-26): on a laptop port with a 5 V / 3 A
+PD contract the ICL is configured to 3000 mA with override-after-APSD,
+and AICL settles at 1300 mA (0x1107 = 0x1a). Not seen: an Rp 3.0 A
+source without PD, and the drop back on unplug.
+---
+ arch/arm64/boot/dts/qcom/sm7150-xiaomi-sweet.dts |    9 +
+ drivers/power/supply/qcom_smbx.c                 |  118 ++++++++++++++++++++++-
+ 2 files changed, 125 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/power/supply/qcom_smbx.c b/drivers/power/supply/qcom_smbx.c
+--- a/drivers/power/supply/qcom_smbx.c
++++ b/drivers/power/supply/qcom_smbx.c
+@@ -16,6 +16,7 @@
+ #include <linux/math64.h>
+ #include <linux/minmax.h>
+ #include <linux/module.h>
++#include <linux/mutex.h>
+ #include <linux/platform_device.h>
+ #include <linux/pm_wakeirq.h>
+ #include <linux/of.h>
+@@ -222,6 +223,8 @@
+ #define CDP_CURRENT_UA					1500000
+ #define DCP_CURRENT_UA					1500000
+ #define CURRENT_MAX_UA					DCP_CURRENT_UA
++/* Highest input current taken from a Type-C/PD source (sweet downstream usb-icl-ua) */
++#define TYPEC_CURRENT_MAX_UA				3000000
+ /* clang-format on */
+ 
+ /* BATTERY_CHARGER_STATUS_1[2:0] on SMB2 */
+@@ -274,6 +277,9 @@
+  * @usb_in_i_chan:	USB_IN current measurement channel
+  * @usb_in_v_chan:	USB_IN voltage measurement channel
+  * @chg_psy:		Charger power supply instance
++ * @icl_lock:		Serialises input current limit updates
++ * @apsd_icl_ua:	Input current limit for the BC1.2 (APSD) charger type
++ * @icl_override:	ICL_OVERRIDE_AFTER_APSD is set for a Type-C/PD limit
+  */
+ struct smb_chip {
+ 	struct device *dev;
+@@ -293,6 +299,10 @@
+ 	struct iio_channel *usb_in_v_chan;
+ 
+ 	struct power_supply *chg_psy;
++
++	struct mutex icl_lock;
++	unsigned int apsd_icl_ua;
++	bool icl_override;
+ };
+ 
+ struct smb_match_data {
+@@ -566,6 +576,98 @@
+ 			    val_raw);
+ }
+ 
++/*
++ * Input current the Type-C port has been granted: Rp 1.5/3.0 A or a PD
++ * contract, as reported by the TCPM power supply linked through the
++ * charger's power-supplies property. 0 if none (default USB Rp, no link).
++ */
++static unsigned int smb_get_typec_current(struct power_supply *psy)
++{
++	union power_supply_propval val;
++
++	if (power_supply_get_property_from_supplier(psy,
++						    POWER_SUPPLY_PROP_ONLINE,
++						    &val) || !val.intval)
++		return 0;
++
++	if (power_supply_get_property_from_supplier(psy,
++						    POWER_SUPPLY_PROP_CURRENT_MAX,
++						    &val) || val.intval <= 0)
++		return 0;
++
++	return min_t(unsigned int, val.intval, TYPEC_CURRENT_MAX_UA);
++}
++
++/*
++ * Apply the larger of the APSD and Type-C input current limits. The
++ * hardware re-applies its own APSD limit (500 mA for SDP) unless
++ * ICL_OVERRIDE_AFTER_APSD is set, so set it only while the Type-C limit is
++ * the higher one (downstream SW_OVERRIDE_HC_MODE), and clear it again on
++ * unplug so the next plain USB host starts from the hardware default.
++ */
++static void smb_update_icl(struct smb_chip *chip, struct power_supply *psy)
++{
++	unsigned int typec_ua = 0, icl_ua;
++	int usb_online = 0;
++	bool override;
++	int rc;
++
++	mutex_lock(&chip->icl_lock);
++
++	smb_get_prop_usb_online(chip, &usb_online);
++	if (!usb_online) {
++		chip->apsd_icl_ua = 0;
++		if (!chip->icl_override)
++			goto out;
++		icl_ua = SDP_CURRENT_UA;
++		override = false;
++	} else {
++		typec_ua = smb_get_typec_current(psy);
++		override = typec_ua > chip->apsd_icl_ua;
++		icl_ua = override ? typec_ua :
++			 (chip->apsd_icl_ua ?: SDP_CURRENT_UA);
++	}
++
++	if (!override && chip->icl_override) {
++		rc = regmap_update_bits(chip->regmap,
++					chip->base + USBIN_LOAD_CFG,
++					ICL_OVERRIDE_AFTER_APSD_BIT, 0);
++		if (rc < 0)
++			goto err;
++		chip->icl_override = false;
++	}
++
++	rc = smb_set_current_limit(chip, icl_ua);
++	if (rc < 0)
++		goto err;
++
++	if (override && !chip->icl_override) {
++		rc = regmap_update_bits(chip->regmap,
++					chip->base + USBIN_LOAD_CFG,
++					ICL_OVERRIDE_AFTER_APSD_BIT,
++					ICL_OVERRIDE_AFTER_APSD_BIT);
++		if (rc < 0)
++			goto err;
++		chip->icl_override = true;
++	}
++
++	dev_dbg(chip->dev, "ICL %u uA (APSD %u uA, Type-C %u uA)\n", icl_ua,
++		chip->apsd_icl_ua, typec_ua);
++	goto out;
++err:
++	dev_err(chip->dev, "Couldn't update input current limit: %d\n", rc);
++out:
++	mutex_unlock(&chip->icl_lock);
++}
++
++static void smb_external_power_changed(struct power_supply *psy)
++{
++	struct smb_chip *chip = power_supply_get_drvdata(psy);
++
++	smb_update_icl(chip, psy);
++	power_supply_changed(psy);
++}
++
+ static void smb_status_change_work(struct work_struct *work)
+ {
+ 	unsigned int charger_type, current_ua;
+@@ -576,8 +678,11 @@
+ 	chip = container_of(work, struct smb_chip, status_change_work.work);
+ 
+ 	smb_get_prop_usb_online(chip, &usb_online);
+-	if (!usb_online)
++	if (!usb_online) {
++		/* Unplugged: drop any Type-C override */
++		smb_update_icl(chip, chip->chg_psy);
+ 		return;
++	}
+ 
+ 	for (count = 0; count < 3; count++) {
+ 		dev_dbg(chip->dev, "get charger type retry %d\n", count);
+@@ -614,7 +719,11 @@
+ 		break;
+ 	}
+ 
+-	smb_set_current_limit(chip, current_ua);
++	mutex_lock(&chip->icl_lock);
++	chip->apsd_icl_ua = current_ua;
++	mutex_unlock(&chip->icl_lock);
++
++	smb_update_icl(chip, chip->chg_psy);
+ 	power_supply_changed(chip->chg_psy);
+ }
+ 
+@@ -852,6 +961,7 @@
+ 	.get_property = smb_get_property,
+ 	.set_property = smb_set_property,
+ 	.property_is_writeable = smb_property_is_writable,
++	.external_power_changed = smb_external_power_changed,
+ };
+ 
+ /* Init sequence derived from vendor downstream driver */
+@@ -1214,6 +1324,10 @@
+ 
+ 	dev_info(chip->dev, "Generation %s\n", chip->gen == SMB2 ? "SMB2" : "SMB5");
+ 
++	rc = devm_mutex_init(chip->dev, &chip->icl_lock);
++	if (rc)
++		return rc;
++
+ 	rc = smb_init_hw(chip, match_data->init_seq, match_data->init_seq_len);
+ 	if (rc < 0)
+ 		return rc;
+diff --git a/arch/arm64/boot/dts/qcom/sm7150-xiaomi-sweet.dts b/arch/arm64/boot/dts/qcom/sm7150-xiaomi-sweet.dts
+--- a/arch/arm64/boot/dts/qcom/sm7150-xiaomi-sweet.dts
++++ b/arch/arm64/boot/dts/qcom/sm7150-xiaomi-sweet.dts
+@@ -734,3 +734,12 @@
+ &battery {
+ 	charge-term-current-microamp = <200000>;
+ };
++
++/*
++ * Input current from Type-C: link the charger to the TCPM power supply of
++ * the Type-C port so a Type-C Rp 1.5/3.0 A or a PD contract raises the input
++ * current limit past what BC1.2 detection found (SDP 500 mA on a laptop).
++ */
++&pm6150_charger {
++	power-supplies = <&pm6150_typec>;
++};
+-- 
+2.51.0
+

@@ -1,0 +1,39 @@
+From: Parsa Jafari <parsajfri42@gmail.com>
+Subject: [PATCH] drm/msm/dsi: don't reprogram the link clocks for every command once powered on
+
+msm_dsi_host_xfer_prepare() calls link_clk_set_rate() before every DCS
+transfer. With the host already powered on the rates are set, but the call
+is not a no-op: on the 10nm PLL the recalculated VCO rate differs from the
+request by rounding (1099652216 Hz asked, 1099652197 Hz read back), so the
+clock core reprograms and relocks the PLL on every command, mid-frame in
+video mode.
+
+Seen on sweet (SM7150, ams667yr01, DSC video mode) with drm.debug=0x2: each
+backlight write logs dsi_pll_10nm_vco_set_rate + dsi_link_clk_set_rate_6g,
+~1 in 3 writes ends in dsi_err_worker status=5 (TIMEOUT|FIFO), and phosh
+reports "Protocol error" on brightness writes; the slider steps and flickers.
+Same error rate at 60 and 120 Hz, and in HS and LP mode.
+
+Only set the rates when the host is not powered on yet.
+---
+--- a/drivers/gpu/drm/msm/dsi/dsi_host.c	2026-09-26 19:41:56.031343885 -0600
++++ b/drivers/gpu/drm/msm/dsi/dsi_host.c	2026-09-26 19:41:56.033343896 -0600
+@@ -2169,7 +2169,17 @@
+ 	 * mdp clock need to be enabled to receive dsi interrupt
+ 	 */
+ 	pm_runtime_get_sync(&msm_host->pdev->dev);
+-	cfg_hnd->ops->link_clk_set_rate(msm_host);
++	/*
++	 * Once the host is powered on the link rates are already set, and
++	 * setting them again is not a no-op: the clock core compares the
++	 * request with the PLL's recalculated rate, which differs by rounding
++	 * (10nm: 1099652216 Hz asked, 1099652197 Hz read back), so it
++	 * reprograms and relocks the DSI PLL on every command, mid-frame in
++	 * video mode. That shows up as DSI timeout/FIFO errors, failed DCS
++	 * writes and a visible glitch on every backlight update.
++	 */
++	if (!msm_host->power_on)
++		cfg_hnd->ops->link_clk_set_rate(msm_host);
+ 	cfg_hnd->ops->link_clk_enable(msm_host);
+ 
+ 	/* TODO: vote for bus bandwidth */

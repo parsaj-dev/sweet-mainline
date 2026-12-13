@@ -1,0 +1,39 @@
+diff --git a/drivers/power/supply/qcom_smbx.c b/drivers/power/supply/qcom_smbx.c
+--- a/drivers/power/supply/qcom_smbx.c
++++ b/drivers/power/supply/qcom_smbx.c
+@@ -701,11 +701,15 @@
+ 			     const union power_supply_propval *val)
+ {
+ 	struct smb_chip *chip = power_supply_get_drvdata(psy);
++	int rc;
+ 
+ 	switch (psp) {
+ 	case POWER_SUPPLY_PROP_STATUS:
+-		return regmap_update_bits(chip->regmap, chip->base + USBIN_CMD_IL,
+-					  USBIN_SUSPEND_BIT, !val->intval);
++		rc = regmap_update_bits(chip->regmap, chip->base + USBIN_CMD_IL,
++					USBIN_SUSPEND_BIT, !val->intval);
++		if (!rc)
++			power_supply_changed(chip->chg_psy);
++		return rc;
+ 	case POWER_SUPPLY_PROP_CURRENT_MAX:
+ 		return smb_set_current_limit(chip, val->intval);
+ 	default:
+@@ -1152,12 +1156,13 @@
+ 	 * This overrides all of the other current limits and is expected
+ 	 * to be used for setting limits based on temperature. We set some
+ 	 * relatively safe default value while still allowing a comfortably
+-	 * fast charging rate. Once temperature monitoring is hooked up we
+-	 * would expect this to be changed dynamically based on temperature
+-	 * reporting.
++	 * fast charging rate, never above what the battery allows. Once
++	 * temperature monitoring is hooked up we would expect this to be
++	 * changed dynamically based on temperature reporting.
+ 	 */
+ 	rc = regmap_write(chip->regmap, chip->base + FAST_CHARGE_CURRENT_CFG,
+-			  1950000 / chip->current_step_size_ua);
++			  min(1950000, chip->batt_info->constant_charge_current_max_ua) /
++			  chip->current_step_size_ua);
+ 	if (rc < 0)
+ 		return dev_err_probe(chip->dev, rc,
+ 				     "Couldn't write fast charge current cfg");

@@ -1,0 +1,81 @@
+From 58e421c21686281d9b54956100274c9ef4d0eeaf Mon Sep 17 00:00:00 2001
+From: Parsa Jafari <parsajfri42@gmail.com>
+Date: Sat, 26 Sep 2026 19:23:35 -0600
+Subject: [PATCH] pulse: keep mic state in step with the source's mute flag
+
+mic_state was read from the source once (when unknown) and source CHANGE
+events were not subscribed, so after a profile switch, or a mute from
+anywhere else, it went stale. A mute request then looked like a no-op, the
+property never changed, and the dialer needed two taps and stopped updating.
+Sync mic_state from every new/changed source and emit the property on change.
+---
+ src/cad-pulse.c | 32 +++++++++++++++++++++++++-------
+ 1 file changed, 25 insertions(+), 7 deletions(-)
+
+diff --git a/src/cad-pulse.c b/src/cad-pulse.c
+index 6249dc7..5a9b1e2 100644
+--- a/src/cad-pulse.c
++++ b/src/cad-pulse.c
+@@ -104,6 +104,24 @@ static const gchar *get_available_source_port(const pa_source_info *source, cons
+     return NULL;
+ }
+ 
++/*
++ * Keep mic_state in step with the source's real mute flag. The source is
++ * recreated on every profile switch and the new one can come up muted or
++ * not (module-device-restore), so a mic_state that is only read once goes
++ * stale: a mute request then looks like a no-op, the property never
++ * changes and the UI doesn't follow.
++ */
++static void sync_mic_state(CadPulse *self, const pa_source_info *info)
++{
++    CallAudioMicState state = info->mute ? CALL_AUDIO_MIC_OFF : CALL_AUDIO_MIC_ON;
++
++    if (self->mic_state != state) {
++        g_debug("SOURCE: mic %s", info->mute ? "muted" : "unmuted");
++        self->mic_state = state;
++        g_object_set(self->manager, "mic-state", self->mic_state, NULL);
++    }
++}
++
+ static void change_source_info(pa_context *ctx, const pa_source_info *info, int eol, void *data)
+ {
+     CadPulse *self = data;
+@@ -123,6 +141,8 @@ static void change_source_info(pa_context *ctx, const pa_source_info *info, int
+     if (info->index != self->source_id)
+         return;
+ 
++    sync_mic_state(self, info);
++
+     for (i = 0; i < info->n_ports; i++) {
+         pa_source_port_info *port = info->ports[i];
+ 
+@@ -201,13 +221,7 @@ static void init_source_info(pa_context *ctx, const pa_source_info *info, int eo
+     if (op)
+         pa_operation_unref(op);
+ 
+-    if (self->mic_state == CALL_AUDIO_MIC_UNKNOWN) {
+-        if (info->mute)
+-            self->mic_state = CALL_AUDIO_MIC_OFF;
+-        else
+-            self->mic_state = CALL_AUDIO_MIC_ON;
+-        g_object_set(self->manager, "mic-state", self->mic_state, NULL);
+-    }
++    sync_mic_state(self, info);
+ 
+     target_port = get_available_source_port(info, NULL);
+     if (target_port) {
+@@ -636,6 +650,10 @@ static void changed_cb(pa_context *ctx, pa_subscription_event_type_t type, uint3
+             op = pa_context_get_source_info_by_index(ctx, idx, init_source_info, self);
+             if (op)
+                 pa_operation_unref(op);
++        } else if (idx == self->source_id && kind == PA_SUBSCRIPTION_EVENT_CHANGE) {
++            op = pa_context_get_source_info_by_index(ctx, idx, change_source_info, self);
++            if (op)
++                pa_operation_unref(op);
+         }
+         break;
+     case PA_SUBSCRIPTION_EVENT_CARD:
+-- 
+2.54.0
+

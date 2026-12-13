@@ -1,0 +1,319 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Parsa Jafari <parsajfri42@gmail.com>
+Date: Sat, 26 Sep 2026 17:03:00 -0600
+Subject: [PATCH] power: supply: qcom_smbx: make the fast charge current
+ adjustable
+
+The fast charge current (FCC) is written once at probe, min(1.95 A, the
+battery's constant-charge-current-max), and can't be changed. Choosing a
+gentler PD contract only lowers the input limit, not what the battery
+takes, and a Type-C Rp or BC1.2 source has no contract to change at all.
+
+Add constant_charge_current (read-write) and constant_charge_current_max
+(read-only) to the charger power supply. Writes are rounded down to the
+hardware step and refused above constant_charge_current_max, which is the
+battery's constant-charge-current-max-microamp: userspace can lower the
+charge current, never raise it past the DT. The probe default is
+unchanged.
+
+Hardware JEITA, cold side. The SMB5 has hardware JEITA; the driver never
+touches it. On sweet (r62) it's enabled (JEITA_EN_CFG 0x090 = 0x1b: hot
+float and current compensation, cold current compensation), with the
+thresholds the PMIC came up with. Read with the PMIC5 ADC full scale
+(0x70e4), 100 kOhm pull-up (0x286) and the battery's 100 kOhm / B 4250
+thermistor (downstream battery profile), those are hard cold ~0 C, soft
+cold ~15 C, soft hot ~45 C, hard hot ~58 C. The hot side takes the float
+to 4.10 V (0x091 = 0x1e, 300 mV). Both current compensations are 1 step:
+25 mA. So between ~0 and ~15 C the charger runs at the full FCC, where
+Xiaomi's downstream software JEITA for this battery allows 0.98 A at
+0-5 C (2.46 A at 5-10 C, 3.44 A at 10-15 C).
+
+Program the cold compensation (JEITA_CCCOMP_CFG_COLD, 0x093, 25 mA steps)
+with every FCC change so the cold soft zone takes at most 975 mA (the
+0-5 C value rounded down): FCC - 975 mA, never more than the FCC itself.
+When the FCC goes up, the compensation goes up first. It's only written
+when the hardware has cold compensation enabled; the enable bits, all
+thresholds, the hot side and the float compensation stay as they are.
+This also covers today's 1.5 A: the cold zone gets 975 mA instead of
+1.475 A.
+
+On other SMB5 boards with cold compensation enabled this caps the cold
+soft zone at 975 mA as well, instead of whatever the bootloader left.
+
+Registers and encodings from sweet's downstream kernel (smb5-reg.h,
+smb5_pm8150b_params jeita_cc_comp_cold: 25 mA steps; smb5-lib.c
+jeita_update_work(), which programs the same compensation from
+qcom,jeita-soft-fcc-ua on boards using hardware JEITA).
+
+Compile-checked (W=1).
+
+Seen on hw (sweet, 2026-09-26/27): writing constant_charge_current
+changes FAST_CHARGE_CURRENT_CFG (0x1061; 500 mA, and 1200 <-> 2000 mA
+from the charging app as an unprivileged user through a udev rule).
+
+Not seen: the cold compensation register (0x1093 should read 0x15 at
+1.5 A FCC, 0x27 at 1.95 A, 0x29 at 2.0 A) and the cold soft zone current
+itself; the phone was never charged below ~15 C. The 975 mA cap is
+sweet's number applied to every SMB5 with cold compensation enabled; a
+DT property would be the upstream shape. On a large upward step the
+compensation is limited by the old FCC until the final write, so the
+cold zone can briefly sit above the cap between two register writes.
+---
+ drivers/power/supply/qcom_smbx.c |  166 ++++++++++++++++++++++++++++++++++++++-
+ 1 file changed, 162 insertions(+), 4 deletions(-)
+
+--- a/drivers/power/supply/qcom_smbx.c
++++ b/drivers/power/supply/qcom_smbx.c
+@@ -95,6 +95,22 @@
+ #define SMB5_CHGR_ENG_CHARGING_CFG			0xC0
+ #define SMB5_CHGR_ITERM_USE_ANALOG_BIT			BIT(3)
+ 
++/*
++ * SMB5 hardware JEITA (downstream smb5-reg.h, smb5_pm8150b_params). In the
++ * cold soft zone the charger takes JEITA_CCCOMP_CFG_COLD x 25 mA off the
++ * fast charge current when JEITA_EN_COLD_SL_CCC is set.
++ */
++#define SMB5_JEITA_EN_CFG				0x90
++#define SMB5_JEITA_EN_COLD_SL_CCC_BIT			BIT(0)
++#define SMB5_JEITA_CCCOMP_CFG_COLD			0x93
++#define SMB5_JEITA_CCCOMP_MASK				GENMASK(7, 0)
++#define SMB5_JEITA_CCCOMP_STEP_UA			25000
++/*
++ * Most the battery may take in the cold soft zone: Xiaomi sweet's downstream
++ * software JEITA allows 980 mA at 0-5 C (rounded down to the 25 mA step).
++ */
++#define SMB5_JEITA_COLD_FCC_MAX_UA			975000
++
+ #define SMB5_CHARGE_RCHG_SOC_THRESHOLD_CFG_REG		0x7D
+ #define SMB5_CHARGE_RCHG_SOC_THRESHOLD_CFG_MASK		GENMASK(7, 0)
+ 
+@@ -300,6 +316,10 @@
+  * @icl_override:	ICL_OVERRIDE_AFTER_APSD is set for a Type-C/PD limit
+  * @last_icl_ua:	Last input current limit reported in the log
+  * @last_mv:		Last Type-C/PD supply voltage reported in the log
++ * @fcc_lock:		Serialises fast charge current updates
++ * @fcc_max_ua:		Highest fast charge current allowed (battery info), 0
++ *			until known
++ * @jeita_cold_ccc:	Hardware JEITA cold current compensation is enabled
+  */
+ struct smb_chip {
+ 	struct device *dev;
+@@ -325,6 +345,10 @@
+ 	bool icl_override;
+ 	unsigned int last_icl_ua;
+ 	unsigned int last_mv;
++
++	struct mutex fcc_lock;
++	int fcc_max_ua;
++	bool jeita_cold_ccc;
+ };
+ 
+ struct smb_match_data {
+@@ -341,6 +365,8 @@
+ 	POWER_SUPPLY_PROP_MODEL_NAME,
+ 	POWER_SUPPLY_PROP_CURRENT_MAX,
+ 	POWER_SUPPLY_PROP_CURRENT_NOW,
++	POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT,
++	POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT_MAX,
+ 	POWER_SUPPLY_PROP_VOLTAGE_NOW,
+ 	POWER_SUPPLY_PROP_STATUS,
+ 	POWER_SUPPLY_PROP_HEALTH,
+@@ -599,6 +625,95 @@
+ }
+ 
+ /*
++ * Program the cold soft zone compensation for a fast charge current of
++ * fcc_ua so the battery takes at most SMB5_JEITA_COLD_FCC_MAX_UA there, but
++ * never take off more than limit_ua (the compensation must not exceed the
++ * fast charge current it applies to). Only if the hardware has cold current
++ * compensation enabled; the driver doesn't enable it.
++ */
++static int smb5_set_jeita_cold_comp(struct smb_chip *chip,
++				    unsigned int fcc_ua, unsigned int limit_ua)
++{
++	unsigned int comp = 0;
++
++	if (chip->gen != SMB5 || !chip->jeita_cold_ccc)
++		return 0;
++
++	if (fcc_ua > SMB5_JEITA_COLD_FCC_MAX_UA)
++		comp = DIV_ROUND_UP(fcc_ua - SMB5_JEITA_COLD_FCC_MAX_UA,
++				    SMB5_JEITA_CCCOMP_STEP_UA);
++	comp = min3(comp, limit_ua / SMB5_JEITA_CCCOMP_STEP_UA,
++		    (unsigned int)SMB5_JEITA_CCCOMP_MASK);
++
++	return regmap_update_bits(chip->regmap,
++				  chip->base + SMB5_JEITA_CCCOMP_CFG_COLD,
++				  SMB5_JEITA_CCCOMP_MASK, comp);
++}
++
++static int smb_get_fcc(struct smb_chip *chip, int *val)
++{
++	unsigned int raw;
++	int rc;
++
++	rc = regmap_read(chip->regmap, chip->base + FAST_CHARGE_CURRENT_CFG,
++			 &raw);
++	if (rc < 0)
++		return rc;
++
++	*val = (raw & FAST_CHARGE_CURRENT_SETTING_MASK) *
++	       chip->current_step_size_ua;
++	return 0;
++}
++
++/*
++ * Set the fast charge (constant current) limit, rounded down to the
++ * hardware step. Only up to the battery's constant-charge-current-max, so
++ * userspace can lower the charge current but never raise it past the DT.
++ */
++static int smb_set_fcc(struct smb_chip *chip, int fcc_ua)
++{
++	int old_ua, rc;
++
++	if (!chip->fcc_max_ua)
++		return -EAGAIN;
++	if (fcc_ua < 0 || fcc_ua > chip->fcc_max_ua)
++		return -EINVAL;
++
++	fcc_ua -= fcc_ua % chip->current_step_size_ua;
++
++	mutex_lock(&chip->fcc_lock);
++
++	rc = smb_get_fcc(chip, &old_ua);
++	if (rc < 0)
++		goto out;
++
++	/* Going up: raise the cold-zone reduction first */
++	if (fcc_ua > old_ua) {
++		rc = smb5_set_jeita_cold_comp(chip, fcc_ua, old_ua);
++		if (rc < 0)
++			goto out;
++	}
++
++	rc = regmap_update_bits(chip->regmap,
++				chip->base + FAST_CHARGE_CURRENT_CFG,
++				FAST_CHARGE_CURRENT_SETTING_MASK,
++				fcc_ua / chip->current_step_size_ua);
++	if (rc < 0)
++		goto out;
++
++	rc = smb5_set_jeita_cold_comp(chip, fcc_ua, fcc_ua);
++	if (rc < 0)
++		goto out;
++
++	dev_dbg(chip->dev, "fast charge current %d uA\n", fcc_ua);
++out:
++	mutex_unlock(&chip->fcc_lock);
++	if (rc < 0)
++		dev_err(chip->dev, "Couldn't set fast charge current: %d\n", rc);
++	return rc;
++}
++
++/*
+  * Input current the Type-C port has been granted: Rp 1.5/3.0 A or a PD
+  * contract, as reported by the TCPM power supply linked through the
+  * charger's power-supplies property. 0 if none (default USB Rp, no link).
+@@ -910,6 +1025,13 @@
+ 		return smb_get_current_limit(chip, &val->intval);
+ 	case POWER_SUPPLY_PROP_CURRENT_NOW:
+ 		return smb_get_current_now(chip, &val->intval);
++	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT:
++		return smb_get_fcc(chip, &val->intval);
++	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT_MAX:
++		if (!chip->fcc_max_ua)
++			return -ENODATA;
++		val->intval = chip->fcc_max_ua;
++		return 0;
+ 	case POWER_SUPPLY_PROP_VOLTAGE_NOW:
+ 		ret = smb_get_iio_chan(chip, chip->usb_in_v_chan,
+ 					 &val->intval);
+@@ -948,6 +1070,8 @@
+ 		return rc;
+ 	case POWER_SUPPLY_PROP_CURRENT_MAX:
+ 		return smb_set_current_limit(chip, val->intval);
++	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT:
++		return smb_set_fcc(chip, val->intval);
+ 	default:
+ 		dev_err(chip->dev, "No setter for property: %d\n", psp);
+ 		return -EINVAL;
+@@ -960,6 +1084,7 @@
+ 	switch (psp) {
+ 	case POWER_SUPPLY_PROP_STATUS:
+ 	case POWER_SUPPLY_PROP_CURRENT_MAX:
++	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT:
+ 		return 1;
+ 	default:
+ 		return 0;
+@@ -1350,6 +1475,31 @@
+ 	return 0;
+ }
+ 
++/*
++ * The driver only sets the cold soft zone current compensation, and only
++ * when the hardware already has it enabled. It leaves the JEITA enable bits,
++ * thresholds, hot compensation and float compensation alone.
++ */
++static int smb5_init_jeita_cold_comp(struct smb_chip *chip)
++{
++	unsigned int val;
++	int rc;
++
++	if (chip->gen != SMB5)
++		return 0;
++
++	rc = regmap_read(chip->regmap, chip->base + SMB5_JEITA_EN_CFG, &val);
++	if (rc < 0)
++		return dev_err_probe(chip->dev, rc, "Couldn't read JEITA cfg\n");
++	chip->jeita_cold_ccc = val & SMB5_JEITA_EN_COLD_SL_CCC_BIT;
++
++	if (!chip->jeita_cold_ccc)
++		dev_warn(chip->dev,
++			 "JEITA cold current compensation off, cold zone not limited\n");
++
++	return 0;
++}
++
+ static int smb_init_hw(struct smb_chip *chip, const struct smb_init_register *init_seq, size_t len)
+ {
+ 	int rc, i;
+@@ -1440,6 +1590,10 @@
+ 	if (rc)
+ 		return rc;
+ 
++	rc = devm_mutex_init(chip->dev, &chip->fcc_lock);
++	if (rc)
++		return rc;
++
+ 	/* Before the init sequence widens the allowed input to 9 V */
+ 	rc = smb5_set_hv_switching_freq(chip);
+ 	if (rc < 0)
+@@ -1519,17 +1673,21 @@
+ 
+ 	platform_set_drvdata(pdev, chip);
+ 
++	rc = smb5_init_jeita_cold_comp(chip);
++	if (rc < 0)
++		return rc;
++
+ 	/*
+ 	 * This overrides all of the other current limits and is expected
+ 	 * to be used for setting limits based on temperature. We set some
+ 	 * relatively safe default value while still allowing a comfortably
+ 	 * fast charging rate, never above what the battery allows. Once
+ 	 * temperature monitoring is hooked up we would expect this to be
+-	 * changed dynamically based on temperature reporting.
++	 * changed dynamically based on temperature reporting. Userspace may
++	 * lower it through constant_charge_current.
+ 	 */
+-	rc = regmap_write(chip->regmap, chip->base + FAST_CHARGE_CURRENT_CFG,
+-			  min(1950000, chip->batt_info->constant_charge_current_max_ua) /
+-			  chip->current_step_size_ua);
++	chip->fcc_max_ua = chip->batt_info->constant_charge_current_max_ua;
++	rc = smb_set_fcc(chip, min(1950000, chip->fcc_max_ua));
+ 	if (rc < 0)
+ 		return dev_err_probe(chip->dev, rc,
+ 				     "Couldn't write fast charge current cfg");
+-- 
+2.51.0
+

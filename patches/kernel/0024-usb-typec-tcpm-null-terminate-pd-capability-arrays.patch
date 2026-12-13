@@ -1,0 +1,58 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Parsa Jafari <parsajfri42@gmail.com>
+Date: Sat, 26 Sep 2026 17:01:00 -0600
+Subject: [PATCH] usb: typec: tcpm: NULL-terminate the PD capability arrays
+
+The typec class walks the array that pd_get() returns until it finds a
+NULL entry (select_usb_power_delivery_show()), and tcpm_find_pd_data()
+walks port->pd_list the same way. TCPM allocates both with exactly
+pd_count entries, so every read of select_usb_power_delivery, and every
+write that names a pd device which isn't one of the port's (for example
+the partner's pdN), reads one pointer past the end of the allocation.
+
+It goes unnoticed because devm allocations are zeroed out to the size of
+the slab object, which usually leaves a zero past the array. Allocate one
+more, zeroed, entry for each array so the terminator is real.
+
+Found while adding capability sets to sweet's connector (three sets: the
+same one-past-the-end read, with a larger array). Still present in mainline
+master as of 2026-09-26.
+
+Compile-checked (W=1). In the kernel running on sweet since 2026-09-26
+with three capability sets; reads and writes of
+select_usb_power_delivery behave. The overread itself was found by
+reading the code and was never observed to fault (no KASAN run).
+---
+ drivers/usb/typec/tcpm/tcpm.c |   13 +++++++++----
+ 1 file changed, 9 insertions(+), 4 deletions(-)
+
+--- a/drivers/usb/typec/tcpm/tcpm.c
++++ b/drivers/usb/typec/tcpm/tcpm.c
+@@ -7983,15 +7983,20 @@
+ 		}
+ 	}
+ 
+-	port->pds = devm_kcalloc(port->dev, port->pd_count, sizeof(struct usb_power_delivery *),
+-				 GFP_KERNEL);
++	/*
++	 * Both arrays are walked up to a NULL entry (the typec class
++	 * select_usb_power_delivery attribute, tcpm_find_pd_data()), so
++	 * allocate one terminating slot past the last capability set.
++	 */
++	port->pds = devm_kcalloc(port->dev, port->pd_count + 1,
++				 sizeof(struct usb_power_delivery *), GFP_KERNEL);
+ 	if (!port->pds) {
+ 		ret = -ENOMEM;
+ 		goto put_capabilities;
+ 	}
+ 
+-	port->pd_list = devm_kcalloc(port->dev, port->pd_count, sizeof(struct pd_data *),
+-				     GFP_KERNEL);
++	port->pd_list = devm_kcalloc(port->dev, port->pd_count + 1,
++				     sizeof(struct pd_data *), GFP_KERNEL);
+ 	if (!port->pd_list) {
+ 		ret = -ENOMEM;
+ 		goto put_capabilities;
+-- 
+2.51.0
+

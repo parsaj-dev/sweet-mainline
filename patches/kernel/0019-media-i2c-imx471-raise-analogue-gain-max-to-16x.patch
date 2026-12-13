@@ -1,0 +1,22 @@
+From: Parsa Jafari <parsajfri42@gmail.com>
+Date: Sat, 26 Sep 2026 17:00:00 -0600
+Subject: [PATCH] media: i2c: imx471: raise the analogue gain max to 16x
+
+The analogue gain code follows the Sony model gain = 1024 / (1024 - code).
+The driver capped it at 800 (4.57x); Xiaomi's stock CamX library for this
+module (sweet_imx471_front) goes to 960 (16x), as imx355 does. On sweet,
+libcamera's AGC pins at 800 in a dim room, so the cap costs ~1.8 stops.
+
+Unverified on hw: image quality at 16x.
+---
+--- a/drivers/media/i2c/imx471.c	2026-09-26 16:17:44.353324352 -0600
++++ b/drivers/media/i2c/imx471.c	2026-09-26 16:17:44.361843102 -0600
+@@ -42,7 +42,7 @@
+ /* Analog gain control */
+ #define IMX471_REG_ANALOG_GAIN			CCI_REG16(0x0204)
+ #define IMX471_ANA_GAIN_MIN			0
+-#define IMX471_ANA_GAIN_MAX			800
++#define IMX471_ANA_GAIN_MAX			960
+ #define IMX471_ANA_GAIN_STEP			1
+ #define IMX471_ANA_GAIN_DEFAULT			0
+ 

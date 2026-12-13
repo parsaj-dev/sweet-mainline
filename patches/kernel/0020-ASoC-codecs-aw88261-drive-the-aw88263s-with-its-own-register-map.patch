@@ -1,0 +1,520 @@
+From: Parsa Jafari <parsajfri42@gmail.com>
+Date: Sat, 26 Sep 2026 17:00:06 -0600
+Subject: [PATCH] ASoC: codecs: aw88261: drive the AW88263S with its own register map and I2S format
+
+The driver accepts chip ID 0x2032 (AW88263S) but drives it with the
+AW88261 register map. The two chips share registers 0x00-0x06 only. On the
+AW88263S (per the vendor aw882xx pid_2032 register map):
+
+- the volume field is SYSCTRL2[15:6], not [9:0], so every volume and
+  fade step overwrote BST_IPEAK, HMUTE and HDCCE: depending on the volume
+  the amp was muted or ran with the minimum boost peak current;
+- HMUTE is SYSCTRL2 bit 4; SYSCTRL bit 8 (INTN) was toggled instead;
+- there is no ULS mute: SYSCTRL bit 14 is part of SPK_GAIN;
+- I2STXEN is I2SCFG1 (0x07) bit 0, PLLCTRL1 is 0x66, the V/I-sense
+  calibration goes to VTMCTRL3 (0x56) from EFRM1/EFRH;
+- 0x62-0x67 are PLL/boost debug registers, so the AW88261 boost force-set
+  wrote into the PLL.
+
+Select the right registers by chip ID. Also, the driver never programmed
+the I2S format: the ACF register profile carries whatever the vendor DSP
+ran (96 kHz, 64fs, 32-bit on the Redmi Note 10 Pro), so with the host at
+48 kHz/16-bit the PLL could not lock. Add hw_params and program the sample
+rate, BCLK ratio and width after every profile load, as the vendor driver
+does.
+
+Seen on hw (Redmi Note 10 Pro, r62 + this as a hot-swapped module): before,
+every start failed ('check pll lock fail', 'check sysst fail'); after,
+'start success' on both amps and a test clip plays clean through the top
+speaker (heard by the owner). AW88261 (0x2113) paths are unchanged but
+untested (no hardware).
+---
+--- a/sound/soc/codecs/aw88261.c
++++ b/sound/soc/codecs/aw88261.c
+@@ -13,6 +13,7 @@
+ #include <linux/gpio/consumer.h>
+ #include <linux/regmap.h>
+ #include <linux/regulator/consumer.h>
++#include <sound/pcm_params.h>
+ #include <sound/soc.h>
+ #include "aw88261.h"
+ #include "aw88395/aw88395_data_type.h"
+@@ -26,6 +27,17 @@
+ 	.val_format_endian = REGMAP_ENDIAN_BIG,
+ };
+ 
++static bool aw88261_is_aw88263s(struct aw_device *aw_dev)
++{
++	return aw_dev->chip_id == AW88263S_CHIP_ID;
++}
++
++static unsigned int aw88261_pllctrl1_reg(struct aw_device *aw_dev)
++{
++	return aw88261_is_aw88263s(aw_dev) ? AW88263S_PLLCTRL1_REG :
++					     AW88261_PLLCTRL1_REG;
++}
++
+ static void aw88261_dev_set_volume(struct aw_device *aw_dev, unsigned int value)
+ {
+ 	struct aw_volume_desc *vol_desc = &aw_dev->volume_desc;
+@@ -37,7 +49,11 @@
+ 
+ 	regmap_read(aw_dev->regmap, AW88261_SYSCTRL2_REG, &reg_value);
+ 
+-	real_value = (real_value | (reg_value & AW88261_VOL_START_MASK));
++	if (aw88261_is_aw88263s(aw_dev))
++		real_value = (real_value << AW88263S_VOL_START_BIT) |
++			     (reg_value & AW88263S_VOL_KEEP_MASK);
++	else
++		real_value = (real_value | (reg_value & AW88261_VOL_START_MASK));
+ 
+ 	dev_dbg(aw_dev->dev, "value 0x%x , real_value:0x%x", value, real_value);
+ 
+@@ -90,6 +106,13 @@
+ 
+ static void aw88261_dev_i2s_tx_enable(struct aw_device *aw_dev, bool flag)
+ {
++	if (aw88261_is_aw88263s(aw_dev)) {
++		regmap_update_bits(aw_dev->regmap, AW88263S_I2SCFG1_REG,
++			~AW88263S_I2STXEN_MASK,
++			flag ? AW88263S_I2STXEN_ENABLE_VALUE : 0);
++		return;
++	}
++
+ 	if (flag)
+ 		regmap_update_bits(aw_dev->regmap, AW88261_I2SCFG1_REG,
+ 			~AW88261_I2STXEN_MASK, AW88261_I2STXEN_ENABLE_VALUE);
+@@ -118,15 +141,26 @@
+ 				~AW88261_AMPPD_MASK, AW88261_AMPPD_WORKING_VALUE);
+ }
+ 
++static void aw88261_dev_hmute(struct aw_device *aw_dev, bool hmute)
++{
++	if (aw88261_is_aw88263s(aw_dev))
++		regmap_update_bits(aw_dev->regmap, AW88261_SYSCTRL2_REG,
++				~AW88263S_HMUTE_MASK,
++				hmute ? AW88263S_HMUTE_ENABLE_VALUE : 0);
++	else
++		regmap_update_bits(aw_dev->regmap, AW88261_SYSCTRL_REG,
++				~AW88261_HMUTE_MASK,
++				hmute ? AW88261_HMUTE_ENABLE_VALUE :
++					AW88261_HMUTE_DISABLE_VALUE);
++}
++
+ static void aw88261_dev_mute(struct aw_device *aw_dev, bool is_mute)
+ {
+ 	if (is_mute) {
+ 		aw88261_dev_fade_out(aw_dev);
+-		regmap_update_bits(aw_dev->regmap, AW88261_SYSCTRL_REG,
+-				~AW88261_HMUTE_MASK, AW88261_HMUTE_ENABLE_VALUE);
++		aw88261_dev_hmute(aw_dev, true);
+ 	} else {
+-		regmap_update_bits(aw_dev->regmap, AW88261_SYSCTRL_REG,
+-				~AW88261_HMUTE_MASK, AW88261_HMUTE_DISABLE_VALUE);
++		aw88261_dev_hmute(aw_dev, false);
+ 		aw88261_dev_fade_in(aw_dev);
+ 	}
+ }
+@@ -181,7 +215,7 @@
+ 	unsigned int reg_val;
+ 	int ret, i;
+ 
+-	ret = regmap_read(aw_dev->regmap, AW88261_PLLCTRL1_REG, &reg_val);
++	ret = regmap_read(aw_dev->regmap, aw88261_pllctrl1_reg(aw_dev), &reg_val);
+ 	if (ret)
+ 		return ret;
+ 
+@@ -192,7 +226,7 @@
+ 	}
+ 
+ 	/* change mode2 */
+-	ret = regmap_update_bits(aw_dev->regmap, AW88261_PLLCTRL1_REG,
++	ret = regmap_update_bits(aw_dev->regmap, aw88261_pllctrl1_reg(aw_dev),
+ 			~AW88261_CCO_MUX_MASK, AW88261_CCO_MUX_DIVIDED_VALUE);
+ 	if (ret)
+ 		return ret;
+@@ -208,7 +242,7 @@
+ 	}
+ 
+ 	/* change mode1 */
+-	ret = regmap_update_bits(aw_dev->regmap, AW88261_PLLCTRL1_REG,
++	ret = regmap_update_bits(aw_dev->regmap, aw88261_pllctrl1_reg(aw_dev),
+ 			~AW88261_CCO_MUX_MASK, AW88261_CCO_MUX_BYPASS_VALUE);
+ 	if (ret == 0) {
+ 		usleep_range(AW88261_2000_US, AW88261_2000_US + 10);
+@@ -270,6 +304,10 @@
+ 
+ static void aw88261_dev_uls_hmute(struct aw_device *aw_dev, bool uls_hmute)
+ {
++	/* the AW88263S has no ULS mute; bit 14 is part of its SPK_GAIN */
++	if (aw88261_is_aw88263s(aw_dev))
++		return;
++
+ 	if (uls_hmute)
+ 		regmap_update_bits(aw_dev->regmap, AW88261_SYSCTRL_REG,
+ 				~AW88261_ULS_HMUTE_MASK,
+@@ -361,6 +399,53 @@
+ 	return ret;
+ }
+ 
++/* 10-bit two's complement e-fuse trim, as the vendor pid_2032 code reads it */
++static int aw88263s_dev_get_calk(struct aw_device *aw_dev, unsigned int reg,
++				 int16_t *calk)
++{
++	unsigned int reg_val;
++	u16 val;
++	int ret;
++
++	ret = regmap_read(aw_dev->regmap, reg, &reg_val);
++	if (ret)
++		return ret;
++
++	val = (u16)reg_val & ~AW88263S_EF_GESLP_MASK;
++	if (val & (~AW88261_EF_ISN_GESLP_SIGN_MASK))
++		val |= ~AW88261_EF_ISN_GESLP_NEG;
++
++	*calk = (int16_t)val;
++
++	return 0;
++}
++
++static int aw88263s_dev_set_vcalb(struct aw_device *aw_dev)
++{
++	int16_t icalk_val, vcalk_val;
++	int icalk, vcalk, vcalb;
++	int ret;
++
++	ret = aw88263s_dev_get_calk(aw_dev, AW88263S_EFRM1_REG, &icalk_val);
++	if (ret)
++		return ret;
++
++	ret = aw88263s_dev_get_calk(aw_dev, AW88263S_EFRH_REG, &vcalk_val);
++	if (ret)
++		return ret;
++
++	icalk = AW88261_CABL_BASE_VALUE + AW88261_ICABLK_FACTOR * icalk_val;
++	vcalk = AW88261_CABL_BASE_VALUE + AW88261_VCABLK_FACTOR * vcalk_val;
++	if (!vcalk)
++		return -EINVAL;
++
++	vcalb = AW88261_VCAL_FACTOR * icalk / vcalk;
++
++	dev_dbg(aw_dev->dev, "icalk=%d, vcalk=%d, vcalb=%d", icalk, vcalk, vcalb);
++
++	return regmap_write(aw_dev->regmap, AW88263S_VTMCTRL3_REG, (unsigned int)vcalb);
++}
++
+ static int aw88261_dev_set_vcalb(struct aw_device *aw_dev)
+ {
+ 	int16_t icalk_val, vcalk_val;
+@@ -368,6 +453,9 @@
+ 	u32 reg_val;
+ 	int ret;
+ 
++	if (aw88261_is_aw88263s(aw_dev))
++		return aw88263s_dev_set_vcalb(aw_dev);
++
+ 	ret = aw88261_dev_get_icalk(aw_dev, &icalk_val);
+ 	if (ret)
+ 		return ret;
+@@ -396,6 +484,7 @@
+ {
+ 	struct aw_device *aw_dev = aw88261->aw_pa;
+ 	struct aw_volume_desc *vol_desc = &aw_dev->volume_desc;
++	bool is_aw88263s = aw88261_is_aw88263s(aw_dev);
+ 	unsigned int read_val, efcheck_val, read_vol;
+ 	int data_len, i, ret;
+ 	int16_t *reg_data;
+@@ -419,7 +508,17 @@
+ 		reg_addr = reg_data[i];
+ 		reg_val = reg_data[i + 1];
+ 
+-		if (reg_addr == AW88261_SYSCTRL_REG) {
++		if (reg_addr == AW88261_SYSCTRL_REG && is_aw88263s) {
++			aw88261->amppd_st = reg_val & (~AW88261_AMPPD_MASK);
++			ret = regmap_read(aw_dev->regmap, reg_addr, &read_val);
++			if (ret)
++				break;
++
++			/* keep power-down state from current hw status */
++			read_val &= (~AW88261_AMPPD_MASK) | (~AW88261_PWDN_MASK);
++			reg_val &= (AW88261_AMPPD_MASK & AW88261_PWDN_MASK);
++			reg_val |= read_val;
++		} else if (reg_addr == AW88261_SYSCTRL_REG) {
+ 			aw88261->amppd_st = reg_val & (~AW88261_AMPPD_MASK);
+ 			ret = regmap_read(aw_dev->regmap, reg_addr, &read_val);
+ 			if (ret)
+@@ -436,7 +535,7 @@
+ 			reg_val |= AW88261_ULS_HMUTE_ENABLE_VALUE;
+ 		}
+ 
+-		if (reg_addr == AW88261_DBGCTRL_REG) {
++		if (reg_addr == AW88261_DBGCTRL_REG && !is_aw88263s) {
+ 			efcheck_val = reg_val & (~AW88261_EF_DBMD_MASK);
+ 			if (efcheck_val == AW88261_OR_VALUE)
+ 				aw88261->efuse_check = AW88261_EF_OR_CHECK;
+@@ -445,20 +544,27 @@
+ 		}
+ 
+ 		/* i2stxen */
+-		if (reg_addr == AW88261_I2SCTRL3_REG) {
++		if (reg_addr == AW88263S_I2SCFG1_REG && is_aw88263s) {
++			/* close tx */
++			reg_val &= AW88263S_I2STXEN_MASK;
++		} else if (reg_addr == AW88261_I2SCTRL3_REG && !is_aw88263s) {
+ 			/* close tx */
+ 			reg_val &= AW88261_I2STXEN_MASK;
+ 			reg_val |= AW88261_I2STXEN_DISABLE_VALUE;
+ 		}
+ 
+-		if (reg_addr == AW88261_SYSCTRL2_REG) {
++		if (reg_addr == AW88261_SYSCTRL2_REG && is_aw88263s) {
++			read_vol = reg_val >> AW88263S_VOL_START_BIT;
++			aw_dev->volume_desc.init_volume =
++				REG_VAL_TO_DB(read_vol);
++		} else if (reg_addr == AW88261_SYSCTRL2_REG) {
+ 			read_vol = (reg_val & (~AW88261_VOL_MASK)) >>
+ 				AW88261_VOL_START_BIT;
+ 			aw_dev->volume_desc.init_volume =
+ 				REG_VAL_TO_DB(read_vol);
+ 		}
+ 
+-		if (reg_addr == AW88261_VSNTM1_REG)
++		if (reg_addr == AW88261_VSNTM1_REG && !is_aw88263s)
+ 			continue;
+ 
+ 		ret = regmap_write(aw_dev->regmap, reg_addr, reg_val);
+@@ -666,6 +772,104 @@
+ 	return ret;
+ }
+ 
++static int aw88261_rate_to_i2ssr(unsigned int rate)
++{
++	switch (rate) {
++	case 8000:
++		return 0;
++	case 11025:
++		return 1;
++	case 12000:
++		return 2;
++	case 16000:
++		return 3;
++	case 22050:
++		return 4;
++	case 24000:
++		return 5;
++	case 32000:
++		return 6;
++	case 44100:
++		return 7;
++	case 48000:
++		return 8;
++	case 96000:
++		return 9;
++	default:
++		return -EINVAL;
++	}
++}
++
++/*
++ * The register profile in the ACF file carries the I2S format of whatever
++ * the vendor's DSP ran (e.g. 96 kHz, 64fs, 32-bit on the Redmi Note 10 Pro).
++ * If the host runs anything else the amplifier's PLL cannot lock to BCLK/WS,
++ * so program the sample rate, bit clock ratio and data width of the actual
++ * stream after every profile load, as the vendor driver does.
++ */
++static int aw88261_dev_set_i2s_params(struct aw88261 *aw88261)
++{
++	struct aw_device *aw_dev = aw88261->aw_pa;
++	unsigned int bck, fs, cco;
++	int sr, ret;
++
++	if (!aw88261->rate)
++		return 0;
++
++	sr = aw88261_rate_to_i2ssr(aw88261->rate);
++	if (sr < 0)
++		return sr;
++
++	switch (aw88261->width) {
++	case 16:
++		fs = AW88261_I2SFS_16_BITS;
++		break;
++	case 20:
++		fs = AW88261_I2SFS_20_BITS;
++		break;
++	case 24:
++		fs = AW88261_I2SFS_24_BITS;
++		break;
++	case 32:
++		fs = AW88261_I2SFS_32_BITS;
++		break;
++	default:
++		return -EINVAL;
++	}
++
++	switch (aw88261->slot_width) {
++	case 16:
++		bck = AW88261_I2SBCK_32FS;
++		break;
++	case 24:
++		bck = AW88261_I2SBCK_48FS;
++		break;
++	case 32:
++		bck = AW88261_I2SBCK_64FS;
++		break;
++	default:
++		return -EINVAL;
++	}
++
++	/* the vendor driver runs the CCO divided below 44.1 kHz */
++	if (aw88261->rate < 44100)
++		cco = AW88261_CCO_MUX_DIVIDED_VALUE;
++	else
++		cco = AW88261_CCO_MUX_BYPASS_VALUE;
++
++	ret = regmap_update_bits(aw_dev->regmap, aw88261_pllctrl1_reg(aw_dev),
++				 ~AW88261_CCO_MUX_MASK, cco);
++	if (ret)
++		return ret;
++
++	return regmap_update_bits(aw_dev->regmap, AW88261_I2SCTRL1_REG,
++				  ~(AW88261_I2SSR_MASK & AW88261_I2SBCK_MASK &
++				    AW88261_I2SFS_MASK),
++				  (sr << AW88261_I2SSR_START_BIT) |
++				  (bck << AW88261_I2SBCK_START_BIT) |
++				  (fs << AW88261_I2SFS_START_BIT));
++}
++
+ static void aw88261_start_pa(struct aw88261 *aw88261)
+ {
+ 	int ret, i;
+@@ -676,6 +880,11 @@
+ 			dev_err(aw88261->aw_pa->dev, "fw update failed, cnt:%d\n", i);
+ 			continue;
+ 		}
++		ret = aw88261_dev_set_i2s_params(aw88261);
++		if (ret) {
++			dev_err(aw88261->aw_pa->dev, "i2s params failed, cnt:%d\n", i);
++			continue;
++		}
+ 		ret = aw88261_dev_start(aw88261);
+ 		if (ret) {
+ 			dev_err(aw88261->aw_pa->dev, "aw88261 device start failed. retry = %d", i);
+@@ -713,10 +922,38 @@
+ 			AW88261_START_WORK_DELAY_MS);
+ }
+ 
++static int aw88261_hw_params(struct snd_pcm_substream *substream,
++			     struct snd_pcm_hw_params *params,
++			     struct snd_soc_dai *dai)
++{
++	struct aw88261 *aw88261 = snd_soc_component_get_drvdata(dai->component);
++
++	if (substream->stream != SNDRV_PCM_STREAM_PLAYBACK)
++		return 0;
++
++	if (aw88261_rate_to_i2ssr(params_rate(params)) < 0) {
++		dev_err(dai->dev, "unsupported rate %u\n", params_rate(params));
++		return -EINVAL;
++	}
++
++	mutex_lock(&aw88261->lock);
++	aw88261->rate = params_rate(params);
++	aw88261->width = params_width(params);
++	aw88261->slot_width = params_physical_width(params);
++	mutex_unlock(&aw88261->lock);
++
++	return 0;
++}
++
++static const struct snd_soc_dai_ops aw88261_dai_ops = {
++	.hw_params = aw88261_hw_params,
++};
++
+ static struct snd_soc_dai_driver aw88261_dai[] = {
+ 	{
+ 		.name = "aw88261-aif",
+ 		.id = 1,
++		.ops = &aw88261_dai_ops,
+ 		.playback = {
+ 			.stream_name = "Speaker_Playback",
+ 			.channels_min = 1,
+@@ -1017,6 +1254,12 @@
+ 	u16 temh, teml, tem;
+ 	int ret;
+ 
++	/* the AW88263S has no boost force-set block at these addresses */
++	if (aw88261_is_aw88263s(aw88261->aw_pa)) {
++		aw88261->frcset_en = AW88261_FRCSET_DISABLE;
++		return 0;
++	}
++
+ 	ret = regmap_read(aw88261->regmap, AW88261_EFRH3_REG, &reg_val);
+ 	if (ret)
+ 		return ret;
+--- a/sound/soc/codecs/aw88261.h
++++ b/sound/soc/codecs/aw88261.h
+@@ -264,6 +264,50 @@
+ #define AW88261_I2STXEN_ENABLE_VALUE	\
+ 	(AW88261_I2STXEN_ENABLE << AW88261_I2STXEN_START_BIT)
+ 
++/*
++ * The AW88263S (chip ID 0x2032) shares registers 0x00-0x06 with the AW88261
++ * but is laid out differently above that: I2STXEN, the volume field, HMUTE,
++ * the V/I-sense calibration and the PLL control all live elsewhere, and it has
++ * no ULS mute or boost force-set block (0x62-0x67 hold its PLL/boost debug
++ * registers instead). Taken from the vendor aw882xx pid_2032 register map.
++ */
++#define AW88263S_I2SCFG1_REG		(0x07)
++#define AW88263S_I2STXEN_MASK		(0xfffe)
++#define AW88263S_I2STXEN_ENABLE_VALUE	(0x0001)
++#define AW88263S_HMUTE_MASK		(0xffef)
++#define AW88263S_HMUTE_ENABLE_VALUE	(0x0010)
++#define AW88263S_VOL_START_BIT		(6)
++#define AW88263S_VOL_KEEP_MASK		(0x003f)
++#define AW88263S_VTMCTRL3_REG		(0x56)
++#define AW88263S_PLLCTRL1_REG		(0x66)
++#define AW88263S_EFRH_REG		(0x78)
++#define AW88263S_EFRM1_REG		(0x7a)
++#define AW88263S_EF_GESLP_MASK		(0xfc00)
++
++#define AW88261_I2SSR_START_BIT	(0)
++#define AW88261_I2SSR_BITS_LEN		(4)
++#define AW88261_I2SSR_MASK		\
++	(~(((1<<AW88261_I2SSR_BITS_LEN)-1) << AW88261_I2SSR_START_BIT))
++
++#define AW88261_I2SBCK_START_BIT	(4)
++#define AW88261_I2SBCK_BITS_LEN	(2)
++#define AW88261_I2SBCK_MASK		\
++	(~(((1<<AW88261_I2SBCK_BITS_LEN)-1) << AW88261_I2SBCK_START_BIT))
++
++#define AW88261_I2SBCK_32FS		(0)
++#define AW88261_I2SBCK_48FS		(1)
++#define AW88261_I2SBCK_64FS		(2)
++
++#define AW88261_I2SFS_START_BIT	(6)
++#define AW88261_I2SFS_BITS_LEN		(2)
++#define AW88261_I2SFS_MASK		\
++	(~(((1<<AW88261_I2SFS_BITS_LEN)-1) << AW88261_I2SFS_START_BIT))
++
++#define AW88261_I2SFS_16_BITS		(0)
++#define AW88261_I2SFS_20_BITS		(1)
++#define AW88261_I2SFS_24_BITS		(2)
++#define AW88261_I2SFS_32_BITS		(3)
++
+ #define AW88261_CCO_MUX_START_BIT	(14)
+ #define AW88261_CCO_MUX_BITS_LEN	(1)
+ #define AW88261_CCO_MUX_MASK		\
+@@ -453,6 +497,11 @@
+ 	unsigned int amppd_st;
+ 
+ 	bool phase_sync;
++
++	/* I2S format of the running stream, 0 until hw_params */
++	unsigned int rate;
++	unsigned int width;
++	unsigned int slot_width;
+ };
+ 
+ #endif

@@ -1,0 +1,44 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Parsa Jafari <parsajfri42@gmail.com>
+Date: Sat, 26 Sep 2026 13:45:00 -0400
+Subject: [PATCH] ASoC: codecs: aw88261: match the aw88263s compatible
+
+The sm7150-xiaomi-sweet board DT describes both speaker amplifiers
+(i2c4 0x34 and 0x35) as compatible = "awinic,aw88263s", and this
+driver already accepts the AW88263S chip ID (AW88263S_CHIP_ID 0x2032)
+in aw88261_init(). But neither the OF table nor the I2C id table lists
+aw88263s, so nothing ever binds to those nodes: no codec component is
+registered, the "Redmi Note 10 Pro" sm8250 card cannot find its codec
+DAI, and ALSA never gets a card no matter what the ADSP does.
+
+Add the compatible and the I2C id.
+
+Verified: builds (clang 23, W=1, no warnings); modinfo shows the
+of:awinic,aw88263s and i2c:aw88263s aliases; vermagic
+7.1.0-rc3-sm7150.
+NOT verified on hardware: that the amps probe, read chip ID 0x2032,
+or play. The chip ID claim comes from the driver enum and the
+AW88263S strings in Xiaomi's aw882xx_pid_2032_acf.bin, not from a
+read on this unit.
+---
+ sound/soc/codecs/aw88261.c | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/sound/soc/codecs/aw88261.c b/sound/soc/codecs/aw88261.c
+--- a/sound/soc/codecs/aw88261.c
++++ b/sound/soc/codecs/aw88261.c
+@@ -1290,12 +1290,14 @@
+ 
+ static const struct i2c_device_id aw88261_i2c_id[] = {
+ 	{ "aw88261" },
++	{ "aw88263s" },
+ 	{ }
+ };
+ MODULE_DEVICE_TABLE(i2c, aw88261_i2c_id);
+ 
+ static const struct of_device_id aw88261_of_table[] = {
+ 	{ .compatible = "awinic,aw88261" },
++	{ .compatible = "awinic,aw88263s" },
+ 	{ }
+ };
+ MODULE_DEVICE_TABLE(of, aw88261_of_table);

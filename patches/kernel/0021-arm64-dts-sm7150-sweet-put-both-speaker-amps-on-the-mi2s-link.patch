@@ -1,0 +1,56 @@
+From: Parsa Jafari <parsajfri42@gmail.com>
+Date: Sat, 26 Sep 2026 17:00:06 -0600
+Subject: [PATCH] arm64: dts: qcom: sm7150-xiaomi-sweet: put both speaker amps on the MI2S link
+
+Both AW88263S amps share Primary MI2S; the ACF selects the left channel
+for the top amp (0x34, also the earpiece) and the right for the bottom one
+(0x35). Add the bottom amp to the playback link and name the two by
+position: the bottom one was prefixed "Microphone", which it isn't.
+
+Seen on hw: both amps report 'start success' at boot with this DTB, and
+the card exposes 'Top Speaker *' and 'Bottom Speaker *' controls. Stereo
+separation not yet confirmed by ear.
+---
+--- a/arch/arm64/boot/dts/qcom/sm7150-xiaomi-sweet.dts
++++ b/arch/arm64/boot/dts/qcom/sm7150-xiaomi-sweet.dts
+@@ -98,7 +98,7 @@
+ 			};
+ 
+ 			codec {
+-				sound-dai = <&speaker_amp>;
++				sound-dai = <&speaker_amp>, <&mic_amp>;
+ 			};
+ 		};
+ 	};
+@@ -143,7 +143,7 @@
+ 	clock-frequency = <100000>;
+ 	status = "okay";
+ 
+-	/* Speaker */
++	/* Top speaker, doubles as the earpiece (ACF "Receiver" profile) */
+         speaker_amp: audio-codec@34 {
+ 		compatible = "awinic,aw88263s";
+ 		reg = <0x34>;
+@@ -157,11 +157,11 @@
+ 		awinic,audio-channel = <0>;
+ 		awinic,sync-flag;
+ 
+-		sound-name-prefix = "Speaker";
++		sound-name-prefix = "Top Speaker";
+ 		#sound-dai-cells = <0>;
+         };
+ 
+-	/* Microphone */
++	/* Bottom speaker (the "mic_amp" label is historical) */
+ 	mic_amp: audio-codec@35 {
+ 		compatible = "awinic,aw88263s";
+ 		reg = <0x35>;
+@@ -175,7 +175,7 @@
+ 		awinic,audio-channel = <1>;
+ 		awinic,sync-flag;
+ 
+-		sound-name-prefix = "Microphone";
++		sound-name-prefix = "Bottom Speaker";
+ 		#sound-dai-cells = <0>;
+         };
+ };

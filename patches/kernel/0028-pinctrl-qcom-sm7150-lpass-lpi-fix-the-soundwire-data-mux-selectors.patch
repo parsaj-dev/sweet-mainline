@@ -1,0 +1,65 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Parsa Jafari <parsajfri42@gmail.com>
+Date: Sat, 26 Sep 2026 17:00:00 -0400
+Subject: [PATCH] pinctrl: qcom: sm7150-lpass-lpi: fix the SoundWire data mux
+ selectors
+
+Two pins in the SM7150 LPI table select the wrong FUNC_SEL for their
+SoundWire data function, so the WCD937x codec on the LPASS buses cannot
+work however the DT is written:
+
+ - gpio1 (TX SoundWire data lane 0) has swr_tx_data at func1. The
+   downstream sm6150/sdmmagpie LPI pin config (sm6150-lpi.dtsi, used by
+   the stock sweet kernel) muxes it as "func3" (tx_swr_data1_active on
+   downstream gpio19). The WCD937x exposes its register map on the TX
+   slave, so with the wrong function the TX slave never attaches and the
+   codec probe times out ("soundwire device init timeout", -110). The
+   POCO X3 NFC (surya, same SoC) port hit exactly this and fixed it the
+   same way; mic capture works there with the fix.
+
+ - gpio5 (RX SoundWire data lane 1) has swr_rx_data at func3. Downstream
+   muxes downstream gpio22 and gpio23 together as "func2"
+   (rx_swr_data_active). Lane 1 carries RX port 1 (HPH L/R) on this bus
+   (lane_ctrl 1 for that port in downstream's rx_frame_params and in the
+   DT), so with func3 the headphone samples never reach the codec.
+
+The mainline pins are the downstream LPI pins minus 18 (0x62b52000 vs the
+0x62b40000 downstream base, one 0x1000 page per pin). Under that offset
+the other SoundWire and reset entries already agree with downstream
+(gpio0/2/3/4 = downstream 18/20/21/22 at func2, gpio6 = downstream 24 at
+func2).
+
+Left alone on purpose:
+ - swr_tx_data at func4 on gpio5: nothing downstream uses it.
+ - the DMIC pins: downstream muxes its dmic clk/data (gpio26-29, i.e.
+   gpio8-11 here) as func1, where this table has qua_mi2s_data and puts
+   dmicN_* at func2. That looks wrong too, but sweet has no DMICs, so
+   there is nothing to test it with.
+
+Verification: derived-from-source (downstream sm6150-lpi.dtsi in MiCode
+Xiaomi_Kernel_OpenSource, blob 0ba90fc4). The gpio1 half matches a fix
+seen working on surya (woodyst/surya-pmos kernel/0038). Compiles at W=1
+(clang 23) with no warnings. NOT verified on sweet: this driver is
+built in (CONFIG_PINCTRL_SM7150_LPASS_LPI=y), so it needs a full kernel
+build, and nothing uses these pins until 0030/0031 are applied.
+---
+ drivers/pinctrl/qcom/pinctrl-sm7150-lpass-lpi.c | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/pinctrl/qcom/pinctrl-sm7150-lpass-lpi.c b/drivers/pinctrl/qcom/pinctrl-sm7150-lpass-lpi.c
+--- a/drivers/pinctrl/qcom/pinctrl-sm7150-lpass-lpi.c
++++ b/drivers/pinctrl/qcom/pinctrl-sm7150-lpass-lpi.c
+@@ -81,11 +81,11 @@
+ 
+ static const struct lpi_pingroup sm7150_groups[] = {
+ 	LPI_PINGROUP(0, 0, slimbus_clk, swr_tx_clk, _, _),
+-	LPI_PINGROUP(1, 2, swr_tx_data, audio_ref, _, _),
++	LPI_PINGROUP(1, 2, _, audio_ref, swr_tx_data, _),
+ 	LPI_PINGROUP(2, 4, slimbus_data, swr_tx_data, _, _),
+ 	LPI_PINGROUP(3, 8, slimbus_data, swr_rx_clk, _, _),
+ 	LPI_PINGROUP(4, 10, slimbus_data, swr_rx_data, prim_mclk_a, _),
+-	LPI_PINGROUP(5, 6, qua_mi2s_sclk, _, swr_rx_data, swr_tx_data),
++	LPI_PINGROUP(5, 6, qua_mi2s_sclk, swr_rx_data, _, swr_tx_data),
+ 	LPI_PINGROUP(6, LPI_NO_SLEW, qua_mi2s_ws, cdc_pdm_rx, _, _),
+ 	LPI_PINGROUP(7, LPI_NO_SLEW, qua_mi2s_data, _, _, _),
+ 	LPI_PINGROUP(8, LPI_NO_SLEW, qua_mi2s_data, dmic1_clk, _, _),

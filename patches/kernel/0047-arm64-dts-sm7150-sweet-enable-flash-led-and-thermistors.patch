@@ -1,0 +1,213 @@
+From: Parsa Jafari <parsajfri42@gmail.com>
+Date: Sat, 26 Sep 2026 17:15:00 -0600
+Subject: [PATCH] arm64: dts: sm7150-sweet: enable the flash LED and board thermistors
+
+Two cheap PMIC enablements from the stock dtbo (entry 19):
+
+- Flash LED: the stock qcom,camera-flash nodes all use pm6150l flash/torch
+  channel 0, i.e. one LED. The common dtsi already describes it on
+  led-sources <1> with limits below stock (150 mA torch, 1 A flash); only
+  status was missing. This gives the torch for a flashlight toggle.
+
+- Thermistors: stock monitors eight board NTCs (fragments 90-94). Five
+  read plausibly on this unit: xo/pa/cpu on PM6150 and charger/wifi on
+  PM6150L. Add their ADC channels, enable both ADC_TM5 blocks and add a
+  thermal zone per sensor. quiet_therm, conn_therm and nvm_therm read
+  unreadable, -40 C and -32 C, so they are not populated here and are
+  left out. Stock gave each zone only a 125 C passive trip for its
+  userspace governor; the same trip is mirrored with no cooling maps, so
+  the zones are read-only telemetry and cannot throttle or power off the
+  phone even if a sensor reads wrong.
+
+Seen on hw (r62, earlier revision with all eight sensors):
+/sys/class/leds/white:flash registers; the three dropped sensors read as
+above. This revision is compile-checked (W=1 dtb) only.
+---
+--- a/arch/arm64/boot/dts/qcom/sm7150-xiaomi-sweet.dts
++++ b/arch/arm64/boot/dts/qcom/sm7150-xiaomi-sweet.dts
+@@ -133,6 +133,185 @@
+ 	status = "okay";
+ };
+ 
++/*
++ * Rear flash LED: one LED on PM6150L flash channel 1 (the stock dtbo's three
++ * qcom,camera-flash nodes all point at pm6150l_flash0/torch0). The common
++ * dtsi already describes it (150 mA torch, 1 A / 1.28 s flash, both below
++ * stock's 500 mA / 1500 mA); it only needs enabling. Gives
++ * /sys/class/leds/white:flash (brightness = torch).
++ */
++&pm6150l_flash {
++	status = "okay";
++};
++
++/*
++ * Board thermistors, from the stock dtbo (entry 19, fragments 90-94),
++ * monitored by the ADC_TM so they show up as thermal zones: xo_therm (0x4c),
++ * pa_therm0 (0x4e) and cpu_therm (0x4f) on pm6150, charger_therm0 (0x4e) and
++ * wifi_therm (0x4f) on pm6150l. Stock also lists quiet_therm (pm6150 0x50),
++ * conn_therm (pm6150l 0x4d) and nvm_therm (pm6150l 0x55); on this unit they
++ * read unreadable, -40 C and -32 C (r62, seen on hw), i.e. not populated,
++ * so they are left out. Stock gave each zone only a 125 C passive trip for
++ * the userspace governor; mirrored here with no cooling maps, so the zones
++ * are telemetry only and cannot throttle or shut anything down.
++ */
++&pm6150_adc {
++	channel@4c {
++		reg = <ADC5_XO_THERM_100K_PU>;
++		qcom,ratiometric;
++		qcom,hw-settle-time = <200>;
++		qcom,pre-scaling = <1 1>;
++		label = "xo_therm";
++	};
++
++	channel@4e {
++		reg = <ADC5_AMUX_THM2_100K_PU>;
++		qcom,ratiometric;
++		qcom,hw-settle-time = <200>;
++		qcom,pre-scaling = <1 1>;
++		label = "pa_therm0";
++	};
++
++	channel@4f {
++		reg = <ADC5_AMUX_THM3_100K_PU>;
++		qcom,ratiometric;
++		qcom,hw-settle-time = <200>;
++		qcom,pre-scaling = <1 1>;
++		label = "cpu_therm";
++	};
++
++};
++
++&pm6150_adc_tm {
++	status = "okay";
++
++	xo-thermistor@0 {
++		reg = <0>;
++		io-channels = <&pm6150_adc ADC5_XO_THERM_100K_PU>;
++		qcom,ratiometric;
++		qcom,hw-settle-time-us = <200>;
++	};
++
++	pa-thermistor@1 {
++		reg = <1>;
++		io-channels = <&pm6150_adc ADC5_AMUX_THM2_100K_PU>;
++		qcom,ratiometric;
++		qcom,hw-settle-time-us = <200>;
++	};
++
++	cpu-thermistor@2 {
++		reg = <2>;
++		io-channels = <&pm6150_adc ADC5_AMUX_THM3_100K_PU>;
++		qcom,ratiometric;
++		qcom,hw-settle-time-us = <200>;
++	};
++
++};
++
++&pm6150l_adc {
++
++	channel@4e {
++		reg = <ADC5_AMUX_THM2_100K_PU>;
++		qcom,ratiometric;
++		qcom,hw-settle-time = <200>;
++		qcom,pre-scaling = <1 1>;
++		label = "charger_therm0";
++	};
++
++	channel@4f {
++		reg = <ADC5_AMUX_THM3_100K_PU>;
++		qcom,ratiometric;
++		qcom,hw-settle-time = <200>;
++		qcom,pre-scaling = <1 1>;
++		label = "wifi_therm";
++	};
++
++};
++
++&pm6150l_adc_tm {
++	status = "okay";
++
++	chg-thermistor@0 {
++		reg = <0>;
++		io-channels = <&pm6150l_adc ADC5_AMUX_THM2_100K_PU>;
++		qcom,ratiometric;
++		qcom,hw-settle-time-us = <200>;
++	};
++
++	wifi-thermistor@1 {
++		reg = <1>;
++		io-channels = <&pm6150l_adc ADC5_AMUX_THM3_100K_PU>;
++		qcom,ratiometric;
++		qcom,hw-settle-time-us = <200>;
++	};
++
++};
++
++/ {
++	thermal-zones {
++		xo-therm-thermal {
++			thermal-sensors = <&pm6150_adc_tm 0>;
++
++			trips {
++				trip0 {
++					temperature = <125000>;
++					hysteresis = <1000>;
++					type = "passive";
++				};
++			};
++		};
++
++		pa-therm-thermal {
++			thermal-sensors = <&pm6150_adc_tm 1>;
++
++			trips {
++				trip0 {
++					temperature = <125000>;
++					hysteresis = <1000>;
++					type = "passive";
++				};
++			};
++		};
++
++		cpu-therm-thermal {
++			thermal-sensors = <&pm6150_adc_tm 2>;
++
++			trips {
++				trip0 {
++					temperature = <125000>;
++					hysteresis = <1000>;
++					type = "passive";
++				};
++			};
++		};
++
++		chg-therm-thermal {
++			thermal-sensors = <&pm6150l_adc_tm 0>;
++
++			trips {
++				trip0 {
++					temperature = <125000>;
++					hysteresis = <1000>;
++					type = "passive";
++				};
++			};
++		};
++
++		wifi-therm-thermal {
++			thermal-sensors = <&pm6150l_adc_tm 1>;
++
++			trips {
++				trip0 {
++					temperature = <125000>;
++					hysteresis = <1000>;
++					type = "passive";
++				};
++			};
++		};
++
++	};
++};
++
+ &gpu {
+ 	zap-shader {
+ 		firmware-name = "qcom/sm7150/xiaomi/sweet/a615_zap.mbn";

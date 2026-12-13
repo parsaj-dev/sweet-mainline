@@ -1,0 +1,477 @@
+From: Parsa Jafari <parsajfri42@gmail.com>
+Date: Sat, 26 Sep 2026 17:00:00 -0600
+Subject: [PATCH] Input: aw8695-haptics: handle the boost-less AW8624's register map
+
+The driver already matches "awinic,aw8624" and accepts its chip ID (0x24),
+but drives it with the AW8695 register map. The two only agree on
+0x00-0x30 and 0x48-0x7f. On the AW8624 (vendor aw8624_reg.h):
+  - 0x31-0x35 are WAVECTRL/BRAKE0-2/BRAKE_NUM, not BSTDBG1-3/BSTCFG/ANADBG:
+    the init wrote boost-debug values into the brake configuration;
+  - ANACTRL is 0x38 (0x36 is ANADBG1), GLB_STATE is 0x47 (0x46 is
+    BEMF_BRA_FAC), and 0x47 is not BST_AUTO: the standby poll in
+    stop()/f0 detection read the wrong register and the "manual boost"
+    write landed in GLB_STATE;
+  - there is no boost stage, so SYSCTRL bit 1 (BST_MODE) is not defined.
+On sweet the unpatched driver fails probe with "Failed to read f0 value!"
+(-EINVAL).
+
+Add a per-compatible variant. For the AW8624 skip the boost block, use its
+ANACTRL/GLB_STATE addresses, and follow the vendor driver where it differs:
+set only R_SPARE bit 7, skip the offset calibration, raise the D2S gain to
+40x during f0 detection, pick the 5- or 6-bit TRIM_LRA encoding from eFuse
+flag EF_RDATAH bit 0, and program the RAM base address (0x0800, the value
+in Xiaomi's aw8624_haptic.bin) instead of trusting the reset default.
+
+The AW8624's INTN pin doubles as a trigger input (DBGCTRL bit 5). Select
+INTN and keep the FIFO and playback-done sources masked, which the vendor
+driver only unmasks while streaming RTP data. With the interrupt wired
+and neither done, sweet took a steady 1 Hz interrupt with SYSINT = 0.
+Since the interrupt only reports faults, make it optional (binding too).
+
+The AW8695 path is unchanged. The binding gains the aw8624 compatible.
+
+Seen on hw (sweet, r62, earlier revision of this patch loaded by insmod):
+probes, "Read new f0: 2032", "Calibrated TRIM_LRA: 37", input device
+aw8695-haptics with FF, tagged vibra by feedbackd's udev rule; plus the
+1 Hz interrupt. The INTN-select/mask change and the optional interrupt
+are compile-checked (W=1, clang) only; physical vibration unconfirmed.
+---
+--- a/Documentation/devicetree/bindings/input/awinic,aw8695-haptics.yaml
++++ b/Documentation/devicetree/bindings/input/awinic,aw8695-haptics.yaml
+@@ -4,21 +4,25 @@
+ $id: http://devicetree.org/schemas/input/awinic,aw8695-haptics.yaml#
+ $schema: http://devicetree.org/meta-schemas/core.yaml#
+ 
+-title: Awinic AW8695 LRA Haptic Driver
++title: Awinic AW8624/AW8695 LRA Haptic Driver
+ 
+ maintainers:
+   - Luca Weiss <luca.weiss@fairphone.com>
+ 
+ properties:
+   compatible:
+-    const: awinic,aw8695
++    enum:
++      - awinic,aw8624
++      - awinic,aw8695
+ 
+   reg:
+     maxItems: 1
+ 
+   interrupts:
+     maxItems: 1
+-    description: GPIO connected to INTN pin (edge falling)
++    description:
++      GPIO connected to INTN pin (edge falling). Only reports faults, so it
++      may be omitted.
+ 
+   reset-gpios:
+     maxItems: 1
+@@ -60,7 +64,7 @@
+     $ref: /schemas/types.yaml#/definitions/uint8-array
+     minItems: 3
+     maxItems: 3
+-    description: Values for BSTDBG1-3 registers
++    description: Values for BSTDBG1-3 registers (ignored on the boost-less AW8624)
+ 
+   awinic,tset:
+     $ref: /schemas/types.yaml#/definitions/uint8
+@@ -81,7 +85,6 @@
+ required:
+   - compatible
+   - reg
+-  - interrupts
+   - reset-gpios
+   - awinic,f0-preset
+   - awinic,f0-coefficient
+--- a/drivers/input/misc/aw8695-haptics.c
++++ b/drivers/input/misc/aw8695-haptics.c
+@@ -12,6 +12,7 @@
+ #include <linux/i2c.h>
+ #include <linux/input.h>
+ #include <linux/module.h>
++#include <linux/property.h>
+ #include <linux/regmap.h>
+ #include <linux/regulator/consumer.h>
+ #include <linux/slab.h>
+@@ -488,6 +489,21 @@
+ 
+ #define AW8695_MAX_REG				0x7f
+ 
++/*
++ * AW8624: the boost-less sibling. Registers 0x00-0x30 and 0x48-0x7f match the
++ * AW8695; 0x31-0x3c hold brake/analog controls instead of the boost block,
++ * and ANACTRL and GLB_STATE sit at different addresses.
++ */
++#define AW8624_ANACTRL				0x38
++#define AW8624_GLB_STATE			0x47
++#define AW8624_EF_RDATAH			0x55
++/* DBGCTRL bit 5: the INTN/TRIG pin works as INTN (1) or as a trigger input (0) */
++#define AW8624_DBGCTRL_INTN_SEL			BIT(5)
++#define AW8624_EF_RDATAH_TRIM_6BIT		BIT(0)
++#define AW8624_R_SPARE_ENABLE			BIT(7)
++#define AW8624_D2SCFG_DS_GAIN_MASK		GENMASK(2, 0)
++#define AW8624_D2SCFG_DS_GAIN_40		(7<<0)
++
+ enum aw8695_work_mode {
+ 	AW8695_STANDBY_MODE,
+ 	AW8695_RAM_MODE,
+@@ -496,7 +512,28 @@
+ 	AW8695_CONT_MODE,
+ };
+ 
++struct aw8695_variant {
++	u8 anactrl;
++	u8 glb_state;
++	bool has_boost;
++};
++
++static const struct aw8695_variant aw8624_variant = {
++	.anactrl = AW8624_ANACTRL,
++	.glb_state = AW8624_GLB_STATE,
++	.has_boost = false,
++};
++
++static const struct aw8695_variant aw8695_variant = {
++	.anactrl = AW8695_ANACTRL,
++	.glb_state = AW8695_GLB_STATE,
++	.has_boost = true,
++};
++
+ struct aw8695_data {
++	const struct aw8695_variant *variant;
++	/* TRIM_LRA is 6 bits wide (else 5 bits, AW8624 without the eFuse flag) */
++	bool trim_6bit;
+ 	struct input_dev *input_dev;
+ 	struct i2c_client *client;
+ 	struct regmap *regmap;
+@@ -613,10 +650,12 @@
+ 			AW8695_SYSCTRL_PLAY_MODE_MASK, AW8695_SYSCTRL_PLAY_MODE_RAM);
+ 		if (err)
+ 			return err;
+-		err = regmap_update_bits(haptics->regmap, AW8695_SYSCTRL,
+-			AW8695_SYSCTRL_BST_MODE_MASK, AW8695_SYSCTRL_BST_MODE_BYPASS);
+-		if (err)
+-			return err;
++		if (haptics->variant->has_boost) {
++			err = regmap_update_bits(haptics->regmap, AW8695_SYSCTRL,
++				AW8695_SYSCTRL_BST_MODE_MASK, AW8695_SYSCTRL_BST_MODE_BYPASS);
++			if (err)
++				return err;
++		}
+ 		err = aw8695_haptic_set_active(haptics);
+ 		if (err)
+ 			return err;
+@@ -626,10 +665,12 @@
+ 			AW8695_SYSCTRL_PLAY_MODE_MASK, AW8695_SYSCTRL_PLAY_MODE_CONT);
+ 		if (err)
+ 			return err;
+-		err = regmap_update_bits(haptics->regmap, AW8695_SYSCTRL,
+-			AW8695_SYSCTRL_BST_MODE_MASK, AW8695_SYSCTRL_BST_MODE_BYPASS);
+-		if (err)
+-			return err;
++		if (haptics->variant->has_boost) {
++			err = regmap_update_bits(haptics->regmap, AW8695_SYSCTRL,
++				AW8695_SYSCTRL_BST_MODE_MASK, AW8695_SYSCTRL_BST_MODE_BYPASS);
++			if (err)
++				return err;
++		}
+ 		err = aw8695_haptic_set_active(haptics);
+ 		if (err)
+ 			return err;
+@@ -671,7 +712,7 @@
+ 	if (err)
+ 		return err;
+ 
+-	err = regmap_read_poll_timeout(haptics->regmap, AW8695_GLB_STATE, read_buf,
++	err = regmap_read_poll_timeout(haptics->regmap, haptics->variant->glb_state, read_buf,
+ 			(read_buf & 0x0f) == 0, 2000, 2000 * 100);
+ 	if (err) {
+ 		dev_err(dev, "Did not enter standby: %d\n", err);
+@@ -821,6 +862,7 @@
+ 	unsigned int read_buf;
+ 	unsigned int f0_trace_ms;
+ 	unsigned int f0_reg;
++	unsigned int d2scfg = 0;
+ 	int f0;
+ 	int err;
+ 
+@@ -832,6 +874,16 @@
+ 	if (err)
+ 		return err;
+ 
++	if (!haptics->variant->has_boost) {
++		err = regmap_read(haptics->regmap, AW8695_D2SCFG, &d2scfg);
++		if (err)
++			return err;
++		err = regmap_update_bits(haptics->regmap, AW8695_D2SCFG,
++			AW8624_D2SCFG_DS_GAIN_MASK, AW8624_D2SCFG_DS_GAIN_40);
++		if (err)
++			return err;
++	}
++
+ 	err = aw8695_set_work_mode(haptics, AW8695_CONT_MODE);
+ 	if (err)
+ 		return err;
+@@ -856,7 +908,7 @@
+ 		return err;
+ 
+ 	/* LRA OSC Source */
+-	err = regmap_update_bits(haptics->regmap, AW8695_ANACTRL,
++	err = regmap_update_bits(haptics->regmap, haptics->variant->anactrl,
+ 		AW8695_ANACTRL_LRA_SRC_MASK, AW8695_ANACTRL_LRA_SRC_REG);
+ 	if (err)
+ 		return err;
+@@ -906,7 +958,7 @@
+ 		(haptics->f0_det_trace + haptics->f0_det_wait) * (haptics->f0_det_repeat - 1));
+ 	usleep_range(f0_trace_ms * 1000, f0_trace_ms * 1000 + 500);
+ 
+-	err = regmap_read_poll_timeout(haptics->regmap, AW8695_GLB_STATE, read_buf,
++	err = regmap_read_poll_timeout(haptics->regmap, haptics->variant->glb_state, read_buf,
+ 			(read_buf & 0x0f) == 0, 10000, 10000 * 50);
+ 	if (err) {
+ 		dev_err(dev, "Did not enter standby: %d\n", err);
+@@ -925,6 +977,12 @@
+ 	if (err)
+ 		return err;
+ 
++	if (!haptics->variant->has_boost) {
++		err = regmap_write(haptics->regmap, AW8695_D2SCFG, d2scfg);
++		if (err)
++			return err;
++	}
++
+ 	return f0;
+ }
+ 
+@@ -934,6 +992,7 @@
+ 	struct device *dev = &haptics->client->dev;
+ 	unsigned int read_buf;
+ 	int f0_cali_step, f0_limit, f0;
++	int trim_mid = haptics->trim_6bit ? 32 : 16;
+ 	char f0_cali_lra;
+ 	int err;
+ 
+@@ -958,20 +1017,28 @@
+ 
+ 	if (f0_cali_step >= 0) {
+ 		if (f0_cali_step % 10 >= 5)
+-			f0_cali_step = f0_cali_step / 10 + 1 + 32;
++			f0_cali_step = f0_cali_step / 10 + 1 + trim_mid;
+ 		else
+-			f0_cali_step = f0_cali_step / 10 + 32;
++			f0_cali_step = f0_cali_step / 10 + trim_mid;
+ 	} else {
+ 		if (f0_cali_step % 10 <= -5)
+-			f0_cali_step = 32 + (f0_cali_step / 10 - 1);
++			f0_cali_step = trim_mid + (f0_cali_step / 10 - 1);
+ 		else
+-			f0_cali_step = 32 + f0_cali_step / 10;
++			f0_cali_step = trim_mid + f0_cali_step / 10;
+ 	}
+ 
+-	if (f0_cali_step > 31)
+-		f0_cali_lra = (char)f0_cali_step - 32;
+-	else
+-		f0_cali_lra = (char)f0_cali_step + 32;
++	if (haptics->trim_6bit) {
++		if (f0_cali_step > 31)
++			f0_cali_lra = (char)f0_cali_step - 32;
++		else
++			f0_cali_lra = (char)f0_cali_step + 32;
++	} else {
++		/* 5-bit two's complement in bits 4:0, as the vendor AW8624 driver */
++		if (f0_cali_step < 16 || (f0_cali_step > 31 && f0_cali_step < 48))
++			f0_cali_lra = (char)f0_cali_step + 16;
++		else
++			f0_cali_lra = (char)f0_cali_step - 16;
++	}
+ 
+ 	err = regmap_write(haptics->regmap, AW8695_TRIM_LRA, f0_cali_lra);
+ 	if (err)
+@@ -1062,6 +1129,26 @@
+ 	if (err)
+ 		return err;
+ 
++	if (!haptics->variant->has_boost) {
++		/*
++		 * The AW8624 shares INTN with a trigger input; make it an
++		 * interrupt output so the line is driven, and keep the FIFO and
++		 * playback-done sources masked (RAM mode never needs them; the
++		 * vendor driver unmasks FIFO-empty only while streaming RTP).
++		 */
++		err = regmap_update_bits(haptics->regmap, AW8695_DBGCTRL,
++			AW8624_DBGCTRL_INTN_SEL, AW8624_DBGCTRL_INTN_SEL);
++		if (err)
++			return err;
++		err = regmap_update_bits(haptics->regmap, AW8695_SYSINTM,
++			AW8695_SYSINTM_FF_AE_OFF | AW8695_SYSINTM_FF_AF_OFF |
++			AW8695_SYSINTM_DONE_OFF,
++			AW8695_SYSINTM_FF_AE_OFF | AW8695_SYSINTM_FF_AF_OFF |
++			AW8695_SYSINTM_DONE_OFF);
++		if (err)
++			return err;
++	}
++
+ 	err = aw8695_set_work_mode(haptics, AW8695_STANDBY_MODE);
+ 	if (err)
+ 		return err;
+@@ -1071,32 +1158,40 @@
+ 	if (err)
+ 		return err;
+ 
+-	err = regmap_write(haptics->regmap, AW8695_BSTDBG1, haptics->boost_debug[0]);
+-	if (err)
+-		return err;
+-	err = regmap_write(haptics->regmap, AW8695_BSTDBG2, haptics->boost_debug[1]);
+-	if (err)
+-		return err;
+-	err = regmap_write(haptics->regmap, AW8695_BSTDBG3, haptics->boost_debug[2]);
+-	if (err)
+-		return err;
++	if (haptics->variant->has_boost) {
++		err = regmap_write(haptics->regmap, AW8695_BSTDBG1, haptics->boost_debug[0]);
++		if (err)
++			return err;
++		err = regmap_write(haptics->regmap, AW8695_BSTDBG2, haptics->boost_debug[1]);
++		if (err)
++			return err;
++		err = regmap_write(haptics->regmap, AW8695_BSTDBG3, haptics->boost_debug[2]);
++		if (err)
++			return err;
++	}
+ 	err = regmap_write(haptics->regmap, AW8695_TSET, haptics->tset);
+ 	if (err)
+ 		return err;
+-	err = regmap_write(haptics->regmap, AW8695_R_SPARE, haptics->r_spare);
++	if (haptics->variant->has_boost)
++		err = regmap_write(haptics->regmap, AW8695_R_SPARE, haptics->r_spare);
++	else	/* the vendor AW8624 driver only sets bit 7 */
++		err = regmap_update_bits(haptics->regmap, AW8695_R_SPARE,
++			AW8624_R_SPARE_ENABLE, AW8624_R_SPARE_ENABLE);
+ 	if (err)
+ 		return err;
+ 
+-	err = regmap_update_bits(haptics->regmap, AW8695_ANADBG,
+-		AW8695_ANADBG_IOC_MASK, AW8695_ANADBG_IOC_4P65A);
+-	if (err)
+-		return err;
++	if (haptics->variant->has_boost) {
++		err = regmap_update_bits(haptics->regmap, AW8695_ANADBG,
++			AW8695_ANADBG_IOC_MASK, AW8695_ANADBG_IOC_4P65A);
++		if (err)
++			return err;
+ 
+-	/* Set boost peak current */
+-	err = regmap_update_bits(haptics->regmap, AW8695_BSTCFG,
+-		AW8695_BSTCFG_PEAKCUR_MASK, AW8695_BSTCFG_PEAKCUR_2A);
+-	if (err)
+-		return err;
++		/* Set boost peak current */
++		err = regmap_update_bits(haptics->regmap, AW8695_BSTCFG,
++			AW8695_BSTCFG_PEAKCUR_MASK, AW8695_BSTCFG_PEAKCUR_2A);
++		if (err)
++			return err;
++	}
+ 
+ 	/* Adjust motorprotect config */
+ 	err = regmap_update_bits(haptics->regmap, AW8695_DETCTRL,
+@@ -1112,16 +1207,26 @@
+ 	if (err)
+ 		return err;
+ 
+-	/* Adjust auto boost config */
+-	err = regmap_update_bits(haptics->regmap, AW8695_BST_AUTO,
+-		AW8695_BST_AUTO_BST_AUTOSW_MASK,
+-		AW8695_BST_AUTO_BST_MANUAL_BOOST);
+-	if (err)
+-		return err;
++	if (haptics->variant->has_boost) {
++		/* Adjust auto boost config */
++		err = regmap_update_bits(haptics->regmap, AW8695_BST_AUTO,
++			AW8695_BST_AUTO_BST_AUTOSW_MASK,
++			AW8695_BST_AUTO_BST_MANUAL_BOOST);
++		if (err)
++			return err;
+ 
+-	err = aw8695_haptic_offset_calibration(haptics);
+-	if (err)
+-		return err;
++		/* The vendor AW8624 driver never runs the offset calibration */
++		err = aw8695_haptic_offset_calibration(haptics);
++		if (err)
++			return err;
++
++		haptics->trim_6bit = true;
++	} else {
++		err = regmap_read(haptics->regmap, AW8624_EF_RDATAH, &read_buf);
++		if (err)
++			return err;
++		haptics->trim_6bit = read_buf & AW8624_EF_RDATAH_TRIM_6BIT;
++	}
+ 
+ 	/* Set vbat compensation mode */
+ 	err = regmap_update_bits(haptics->regmap, AW8695_ADCTEST,
+@@ -1162,6 +1267,22 @@
+ 	if (err)
+ 		return err;
+ 
++	/*
++	 * The AW8624 vendor driver always programs the waveform base address
++	 * (0x0800 in Xiaomi's aw8624_haptic.bin) instead of trusting the
++	 * reset default.
++	 */
++	if (!haptics->variant->has_boost) {
++		err = regmap_write(haptics->regmap, AW8695_BASE_ADDRH,
++			FIELD_GET(AW8695_HIGH_MASK, AW8695_RAM_BASE_ADDR));
++		if (err)
++			return err;
++		err = regmap_write(haptics->regmap, AW8695_BASE_ADDRL,
++			FIELD_GET(AW8695_LOW_MASK, AW8695_RAM_BASE_ADDR));
++		if (err)
++			return err;
++	}
++
+ 	/* Set RAMDATA write address */
+ 	err = regmap_write(haptics->regmap, AW8695_RAMADDRH,
+ 		FIELD_GET(AW8695_HIGH_MASK, AW8695_RAM_BASE_ADDR));
+@@ -1262,6 +1383,10 @@
+ 	if (!haptics)
+ 		return -ENOMEM;
+ 
++	haptics->variant = device_get_match_data(dev);
++	if (!haptics->variant)
++		haptics->variant = &aw8695_variant;
++
+ 	err = of_property_read_u32(dev->of_node, "awinic,f0-preset", &haptics->f0_preset);
+ 	if (err)
+ 		return dev_err_probe(dev, err, "Failed to read awinic,f0-preset\n");
+@@ -1332,10 +1457,13 @@
+ 		return dev_err_probe(dev, PTR_ERR(haptics->reset_gpio),
+ 				     "Failed to get reset gpio\n");
+ 
+-	err = devm_request_threaded_irq(dev, client->irq, NULL, aw8695_irq,
+-		IRQF_ONESHOT, NULL, haptics);
+-	if (err)
+-		return dev_err_probe(dev, err, "Failed to request interrupt\n");
++	/* The interrupt only reports faults; boards may leave it unwired. */
++	if (client->irq > 0) {
++		err = devm_request_threaded_irq(dev, client->irq, NULL, aw8695_irq,
++			IRQF_ONESHOT, NULL, haptics);
++		if (err)
++			return dev_err_probe(dev, err, "Failed to request interrupt\n");
++	}
+ 
+ 	INIT_WORK(&haptics->play_work, aw8695_haptics_play_work);
+ 
+@@ -1374,8 +1502,8 @@
+ }
+ 
+ static const struct of_device_id aw8695_of_id[] = {
+-	{ .compatible = "awinic,aw8624", },
+-	{ .compatible = "awinic,aw8695", },
++	{ .compatible = "awinic,aw8624", .data = &aw8624_variant },
++	{ .compatible = "awinic,aw8695", .data = &aw8695_variant },
+ 	{ /* sentinel */ }
+ };
+ 

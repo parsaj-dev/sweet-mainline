@@ -1,0 +1,90 @@
+From: Parsa Jafari <parsajfri42@gmail.com>
+Date: Sat, 26 Sep 2026 14:30:00 -0600
+Subject: [PATCH] power: supply: qcom_qg: scale current by the QG ADC range
+
+The QG current ADC has two variants: 5 A (subtype 0x03, 152.588 uA/LSB)
+and 10 A (subtype 0x04, 305.176 uA/LSB); downstream picks the LSB from
+the peripheral subtype (qg-util.c qg_iraw_to_ua()). The driver hardcoded
+the 5 A LSB. sweet's PM6150 QG reads subtype 0x04, so every current was
+reported at half its real value, and coulomb counting moved at half speed.
+
+Read the subtype at probe and scale by it. The sweet battery ESR was
+measured with the half-scale current (78.8 mV over "285 mA"), so halve it
+to ~138 mOhm; otherwise the IR correction would double.
+
+Seen on hw: subtype reg 0x4805 = 0x04 on this unit. With the patch
+(sweet, r62, 2026-09-26) the gauge current moves in 305 uA steps.
+---
+diff --git a/arch/arm64/boot/dts/qcom/sm7150-xiaomi-sweet.dts b/arch/arm64/boot/dts/qcom/sm7150-xiaomi-sweet.dts
+--- a/arch/arm64/boot/dts/qcom/sm7150-xiaomi-sweet.dts	2026-09-26 14:12:16.909316617 -0600
++++ b/arch/arm64/boot/dts/qcom/sm7150-xiaomi-sweet.dts	2026-09-26 14:12:16.923976312 -0600
+@@ -795,3 +795,12 @@
+ &pm6150_charger {
+ 	power-supplies = <&pm6150_typec>;
+ };
++
++/*
++ * The 270 mOhm ESR in the battery profile was measured with the gauge current
++ * read at half scale (this QG is the 10 A variant, subtype 0x04). With the
++ * current fixed, the same 78.8 mV step is over 570 mA, i.e. ~138 mOhm.
++ */
++&battery {
++	factory-internal-resistance-micro-ohms = <138000>;
++};
+diff --git a/drivers/power/supply/qcom_qg.c b/drivers/power/supply/qcom_qg.c
+--- a/drivers/power/supply/qcom_qg.c	2026-09-26 14:12:16.907316597 -0600
++++ b/drivers/power/supply/qcom_qg.c	2026-09-26 14:12:20.436757224 -0600
+@@ -20,6 +20,9 @@
+ #include <linux/workqueue.h>
+ 
+ /* BATT offsets */
++#define QG_PERPH_SUBTYPE_REG		0x05
++#define QG_SUBTYPE_ADC_IBAT_5A		0x03
++#define QG_SUBTYPE_ADC_IBAT_10A		0x04
+ #define QG_STATUS2_REG			0x09
+ #define QG_STATUS2_GOOD_OCV_BIT		BIT(1)
+ #define QG_S7_PON_OCV_V_DATA0_REG	0x70 /* 2-byte 0x70-0x71 */
+@@ -68,6 +71,8 @@
+ 	s64 charge_uas;
+ 	ktime_t last_update;
+ 	unsigned int last_good_ocv_raw;
++	/* Current ADC LSB in nA: the 5 A and 10 A QG variants differ by 2x */
++	u32 ibat_lsb_na;
+ };
+ 
+ static int qcom_qg_get_current(struct qcom_qg_chip *chip, u8 offset, int *val)
+@@ -83,7 +88,7 @@
+ 	}
+ 
+ 	temp = (s16)(readval[1] << 8 | readval[0]);
+-	*val = div_s64((s64)temp * 152588, 1000);
++	*val = div_s64((s64)temp * chip->ibat_lsb_na, 1000);
+ 
+ 	/*
+ 	 * PSY API expects charging batteries to report a positive current, which is inverted
+@@ -537,6 +542,7 @@
+ {
+ 	struct qcom_qg_chip *chip;
+ 	struct power_supply_config psy_cfg = {};
++	unsigned int val;
+ 	int ret;
+ 
+ 	chip = devm_kzalloc(&pdev->dev, sizeof(*chip), GFP_KERNEL);
+@@ -566,6 +572,17 @@
+ 		return dev_err_probe(chip->dev, ret,
+ 				     "Couldn't read base address\n");
+ 
++	/*
++	 * The current ADC range depends on the QG variant, reported in the
++	 * peripheral subtype (downstream qg-util.c qg_iraw_to_ua()): 5 A parts
++	 * are 152.588 uA/LSB, 10 A parts 305.176 uA/LSB.
++	 */
++	ret = regmap_read(chip->regmap, chip->base + QG_PERPH_SUBTYPE_REG, &val);
++	if (ret)
++		return dev_err_probe(chip->dev, ret, "Couldn't read subtype\n");
++	chip->ibat_lsb_na = val == QG_SUBTYPE_ADC_IBAT_5A ? 152588 : 305176;
++	dev_dbg(chip->dev, "subtype %#x, %u nA/LSB\n", val, chip->ibat_lsb_na);
++
+ 	/* ADC for thermal channel */
+ 	chip->batt_therm_chan = devm_iio_channel_get(chip->dev, "batt-therm");
+ 	if (IS_ERR(chip->batt_therm_chan))

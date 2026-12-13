@@ -1,0 +1,303 @@
+diff --git a/arch/arm64/boot/dts/qcom/sm7150-xiaomi-sweet.dts b/arch/arm64/boot/dts/qcom/sm7150-xiaomi-sweet.dts
+index 74a1be6..b04002d 100644
+--- a/arch/arm64/boot/dts/qcom/sm7150-xiaomi-sweet.dts
++++ b/arch/arm64/boot/dts/qcom/sm7150-xiaomi-sweet.dts
+@@ -287,3 +287,298 @@
+ &wifi {
+ 	qcom,ath10k-calibration-variant = "xiaomi_sweet";
+ };
++
++/*
++ * Camera bring-up — three sensors in one pass.
++ *
++ * The CAMSS ISP and both CCI I2C buses are already up on sweet; this adds the
++ * sensor power rails, the sensor nodes and their CSIPHY links so that the rear
++ * macro (OV5675), rear ultrawide (IMX355) and front (IMX471) cameras come up
++ * together. Appends only via &label overrides — never edits existing lines.
++ *
++ * Rails (resolved from sweet's downstream FDT + the wl2866d vendor driver):
++ *   WL2866D cam-PMIC (i2c9 @ 0x28), enable on tlmm30:
++ *     LDO1 1.20 V DVDD  -> OV5675 + IMX355 (shared core)
++ *     LDO2 1.05 V DVDD  -> IMX471 (not toggled by its driver -> always-on)
++ *     LDO3 2.80 V AVDD  -> S5KHM2 main (no mainline driver yet; declared, unused)
++ *     LDO4 2.70 V AVDD  -> IMX355
++ *   pm6150l-GPIO-gated board fixed regulators:
++ *     cam_vdda_2p8  (pm6150l gpio11) -> OV5675 avdd + IMX471 vana
++ *     cam_vddio_1p8 (pm6150l gpio4)  -> OV5675 + IMX355 + IMX471 dovdd (I/O)
++ *
++ * MIPI mux: the macro (CSIPHY3, CCI0) and the depth cam (CSIPHY3, CCI1) share
++ * CSIPHY3 through an on-board MIPI switch on tlmm88 (high = macro). We hog it
++ * high; the depth sensor is not brought up here.
++ */
++
++/ {
++	cam_vdda_2p8: regulator-cam-vdda {
++		compatible = "regulator-fixed";
++		regulator-name = "cam_vdda_2p8";
++		regulator-min-microvolt = <2800000>;
++		regulator-max-microvolt = <2800000>;
++		gpio = <&pm6150l_gpios 11 GPIO_ACTIVE_HIGH>;
++		enable-active-high;
++		vin-supply = <&vreg_bob>;
++		regulator-boot-on;
++		/*
++		 * OV5675 avdd + IMX471 vana. Kept on like the gpio4 I/O rail.
++		 * (r2's OV5675/IMX471 failures were wrong i2c addresses, not
++		 * this rail: a powered bus scan found OV5675 at 0x36 and
++		 * IMX471 at 0x10; see the sensor nodes below.) Dropping
++		 * always-on here is untested.
++		 */
++		regulator-always-on;
++		startup-delay-us = <1000>;
++	};
++
++	cam_vddio_1p8: regulator-cam-vddio {
++		compatible = "regulator-fixed";
++		regulator-name = "cam_vddio_1p8";
++		regulator-min-microvolt = <1800000>;
++		regulator-max-microvolt = <1800000>;
++		gpio = <&pm6150l_gpios 4 GPIO_ACTIVE_HIGH>;
++		enable-active-high;
++		regulator-boot-on;
++		/* IMX471's driver does not request dovdd, so keep the I/O rail up. */
++		regulator-always-on;
++		startup-delay-us = <1000>;
++	};
++};
++
++&camss {
++	status = "okay";
++
++	ports {
++		port@1 {
++			csiphy1_ep: endpoint {
++				clock-lanes = <7>;
++				data-lanes = <0 1 2 3>;
++				remote-endpoint = <&imx471_ep>;
++			};
++		};
++
++		port@2 {
++			csiphy2_ep: endpoint {
++				clock-lanes = <7>;
++				data-lanes = <0 1 2 3>;
++				remote-endpoint = <&imx355_ep>;
++			};
++		};
++
++		port@3 {
++			csiphy3_ep: endpoint {
++				clock-lanes = <7>;
++				data-lanes = <0 1>;
++				remote-endpoint = <&ov5675_ep>;
++			};
++		};
++	};
++};
++
++&cci0 {
++	status = "okay";
++};
++
++&cci1 {
++	status = "okay";
++};
++
++&i2c9 {
++	camera-pmic@28 {
++		compatible = "willsemi,wl2866d";
++		reg = <0x28>;
++
++		enable-gpios = <&tlmm 30 GPIO_ACTIVE_HIGH>;
++		pinctrl-names = "default";
++		pinctrl-0 = <&cam_pmic_en_default>;
++
++		regulators {
++			cam_dvdd1: ldo1 {
++				regulator-name = "cam_dvdd1_1p2";
++				regulator-min-microvolt = <1200000>;
++				regulator-max-microvolt = <1200000>;
++			};
++
++			cam_dvdd2: ldo2 {
++				regulator-name = "cam_dvdd2_1p05";
++				regulator-min-microvolt = <1050000>;
++				regulator-max-microvolt = <1050000>;
++				/* IMX471 core rail; its driver never enables it. */
++				regulator-always-on;
++			};
++
++			cam_avdd1: ldo3 {
++				/* S5KHM2 main-cam analog rail; no driver yet. */
++				regulator-name = "cam_avdd1_2p8";
++				regulator-min-microvolt = <2800000>;
++				regulator-max-microvolt = <2800000>;
++			};
++
++			cam_avdd2: ldo4 {
++				regulator-name = "cam_avdd2_2p7";
++				regulator-min-microvolt = <2700000>;
++				regulator-max-microvolt = <2700000>;
++			};
++		};
++	};
++};
++
++&cci0_i2c1 {
++	status = "okay";
++
++	/* Front camera, Sony IMX471 (16 MP), shares CCI0 master1 with the macro. */
++	imx471: camera@10 {
++		compatible = "sony,imx471";
++		reg = <0x10>;
++
++		reset-gpios = <&tlmm 23 GPIO_ACTIVE_LOW>;
++		pinctrl-names = "default";
++		pinctrl-0 = <&cam_mclk0_default &cam_front_reset_default>;
++
++		clocks = <&camcc CAMCC_MCLK0_CLK>;
++		assigned-clocks = <&camcc CAMCC_MCLK0_CLK>;
++		assigned-clock-rates = <19200000>;
++		clock-frequency = <19200000>;
++
++		/* IMX471's driver manages only the analog "vana" rail. */
++		vana-supply = <&cam_vdda_2p8>;
++
++		orientation = <0>;	/* front */
++		rotation = <0>;
++
++		port {
++			imx471_ep: endpoint {
++				remote-endpoint = <&csiphy1_ep>;
++				data-lanes = <1 2 3 4>;
++				link-frequencies = /bits/ 64 <200000000>;
++			};
++		};
++	};
++
++	/* Rear macro camera, OmniVision OV5675 (5 MP), SID strap -> 0x36. */
++	ov5675: camera@36 {
++		compatible = "ovti,ov5675";
++		reg = <0x36>;
++
++		reset-gpios = <&tlmm 24 GPIO_ACTIVE_LOW>;
++		pinctrl-names = "default";
++		pinctrl-0 = <&cam_mclk3_default &cam_macro_reset_default>;
++
++		clocks = <&camcc CAMCC_MCLK3_CLK>;
++		assigned-clocks = <&camcc CAMCC_MCLK3_CLK>;
++		assigned-clock-rates = <19200000>;
++		clock-frequency = <19200000>;
++
++		avdd-supply = <&cam_vdda_2p8>;
++		dovdd-supply = <&cam_vddio_1p8>;
++		dvdd-supply = <&cam_dvdd1>;
++
++		orientation = <1>;	/* back */
++		rotation = <0>;
++
++		port {
++			ov5675_ep: endpoint {
++				remote-endpoint = <&csiphy3_ep>;
++				data-lanes = <1 2>;
++				link-frequencies = /bits/ 64 <450000000>;
++			};
++		};
++	};
++};
++
++&cci1_i2c0 {
++	status = "okay";
++
++	/* Rear ultrawide camera, Sony IMX355 (8 MP). */
++	imx355: camera@1a {
++		compatible = "sony,imx355";
++		reg = <0x1a>;
++
++		reset-gpios = <&tlmm 25 GPIO_ACTIVE_LOW>;
++		pinctrl-names = "default";
++		pinctrl-0 = <&cam_mclk1_default &cam_uw_reset_default>;
++
++		clocks = <&camcc CAMCC_MCLK1_CLK>;
++		assigned-clocks = <&camcc CAMCC_MCLK1_CLK>;
++		assigned-clock-rates = <19200000>;
++		clock-frequency = <19200000>;
++
++		avdd-supply = <&cam_avdd2>;
++		dvdd-supply = <&cam_dvdd1>;
++		dovdd-supply = <&cam_vddio_1p8>;
++
++		orientation = <1>;	/* back */
++		rotation = <0>;
++
++		port {
++			imx355_ep: endpoint {
++				remote-endpoint = <&csiphy2_ep>;
++				data-lanes = <1 2 3 4>;
++				link-frequencies = /bits/ 64 <360000000>;
++			};
++		};
++	};
++};
++
++&tlmm {
++	cam_pmic_en_default: cam-pmic-en-default-state {
++		pins = "gpio30";
++		function = "gpio";
++		drive-strength = <2>;
++		bias-disable;
++	};
++
++	cam_mclk0_default: cam-mclk0-default-state {
++		pins = "gpio13";
++		function = "cam_mclk";
++		drive-strength = <2>;
++		bias-disable;
++	};
++
++	cam_mclk1_default: cam-mclk1-default-state {
++		pins = "gpio14";
++		function = "cam_mclk";
++		drive-strength = <2>;
++		bias-disable;
++	};
++
++	cam_mclk3_default: cam-mclk3-default-state {
++		pins = "gpio16";
++		function = "cam_mclk";
++		drive-strength = <2>;
++		bias-disable;
++	};
++
++	cam_front_reset_default: cam-front-reset-default-state {
++		pins = "gpio23";
++		function = "gpio";
++		drive-strength = <2>;
++		bias-disable;
++	};
++
++	cam_macro_reset_default: cam-macro-reset-default-state {
++		pins = "gpio24";
++		function = "gpio";
++		drive-strength = <2>;
++		bias-disable;
++	};
++
++	cam_uw_reset_default: cam-uw-reset-default-state {
++		pins = "gpio25";
++		function = "gpio";
++		drive-strength = <2>;
++		bias-disable;
++	};
++
++	/*
++	 * MIPI mux select: drive tlmm88 high so CSIPHY3 receives the macro's
++	 * lanes (low would select the depth cam, which is not enabled here).
++	 */
++	cam_mipi_switch_macro_hog {
++		gpio-hog;
++		gpios = <88 GPIO_ACTIVE_HIGH>;
++		output-high;
++		line-name = "cam-mipi-switch-sel-macro";
++	};
++};

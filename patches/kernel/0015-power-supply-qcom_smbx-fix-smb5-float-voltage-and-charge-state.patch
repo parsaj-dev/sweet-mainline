@@ -1,0 +1,198 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Parsa Jafari <parsajfri42@gmail.com>
+Date: Fri, 26 Sep 2026 14:00:00 -0600
+Subject: [PATCH] power: supply: qcom_smbx: fix SMB5 float voltage and charge
+ state encoding
+
+The driver programs and decodes SMB5 (pm8150b, pm6150, pm7250b) registers
+with SMB2 (pmi8998) encodings. Checked against Xiaomi's sweet downstream
+kernel (LineageOS android_kernel_xiaomi_sm6150, lineage-21: smb5-reg.h,
+qpnp-smb5.c smb5_pm8150b_params, which PM6150 also uses):
+
+- FLOAT_VOLTAGE_CFG: SMB2 is 3.4875 V + 7.5 mV/step, SMB5 is 3.6 V +
+  10 mV/step. For 4.40 V the driver writes 0x7a, which an SMB5 decodes as
+  4.82 V (past the 4.79 V top of the downstream range), well above the
+  4.45 V the sweet cell is rated for. SMB5 now gets (uV - 3.6 V) / 10 mV,
+  rounded down, and out-of-range values are refused.
+- BATTERY_CHARGER_STATUS_1[2:0]: SMB5 is INHIBIT, TRICKLE, PRE, FULLON,
+  TAPER, TERMINATE, PAUSE, DISABLE. Decoded as SMB2, INHIBIT read as
+  Charging and PAUSE as Full.
+- Battery overvoltage: SMB5 has it in BATTERY_CHARGER_STATUS_2 bit 1 (the
+  driver read STATUS_7 bit 1, a temperature bit), and the helper tested
+  the register address instead of the value it read, so it never reported
+  overvoltage on either generation.
+- USBIN_LOAD_CFG is USBIN + 0x65 (0x365), not 0x65. The init sequence was
+  clearing bit 4 of CHGR+0x65 instead of ICL_OVERRIDE_AFTER_APSD.
+
+Seen on sweet (r53, SMB5 at 0x1000) before this change: 0x1070 = 0x7a with
+the charger in state 3 (FULLON, not TAPER) and input at its 500 mA SDP
+limit while the gauge read 4.468 V at +110 mA and 25 C. That is what a
+float above 4.47 V looks like. It is consistent with the 4.82 V decode.
+Seen on hw with this patch (sweet, r62, 2026-09-26): 0x1070 reads 0x50,
+the charger goes to TAPER at 4.425 V and then TERMINATE (0x1006 = 0x45);
+charger and gauge report Full at 4.400 V, capacity 100.
+---
+ drivers/power/supply/qcom_smbx.c |   84 ++++++++++++++++++++++++++++++++++++---
+ 1 file changed, 79 insertions(+), 5 deletions(-)
+
+diff --git a/drivers/power/supply/qcom_smbx.c b/drivers/power/supply/qcom_smbx.c
+--- a/drivers/power/supply/qcom_smbx.c
++++ b/drivers/power/supply/qcom_smbx.c
+@@ -39,8 +39,9 @@
+ #define SMB2_BAT_TEMP_STATUS_HOT_SOFT_LIMIT_BIT	BIT(3)
+ #define SMB2_BAT_TEMP_STATUS_COLD_SOFT_LIMIT_BIT	BIT(2)
+ #define SMB2_BAT_TEMP_STATUS_TOO_HOT_BIT		BIT(1)
+-#define SMB5_CHARGER_ERROR_STATUS_BAT_OV_BIT		BIT(1)
+ #define SMB2_BAT_TEMP_STATUS_TOO_COLD_BIT		BIT(0)
++/* SMB5 moved the bit; downstream smb5-reg.h, BATTERY_CHARGER_STATUS_2 */
++#define SMB5_CHARGER_ERROR_STATUS_BAT_OV_BIT		BIT(1)
+ 
+ #define BATTERY_CHARGER_STATUS_7			0x0D
+ #define SMB5_BAT_TEMP_STATUS_HOT_SOFT_BIT		BIT(5)
+@@ -69,6 +70,12 @@
+ 
+ #define FLOAT_VOLTAGE_CFG				0x70
+ #define FLOAT_VOLTAGE_SETTING_MASK			GENMASK(7, 0)
++/* SMB2: 3.4875 V + 7.5 mV per step. SMB5: 3.6 V + 10 mV per step */
++#define SMB2_FLOAT_VOLTAGE_MIN_UV			3487500
++#define SMB2_FLOAT_VOLTAGE_STEP_UV			7500
++#define SMB5_FLOAT_VOLTAGE_MIN_UV			3600000
++#define SMB5_FLOAT_VOLTAGE_MAX_UV			4790000
++#define SMB5_FLOAT_VOLTAGE_STEP_UV			10000
+ 
+ #define SMB2_FG_UPDATE_CFG_2_SEL			0x7D
+ #define SMB2_SOC_LT_CHG_RECHARGE_THRESH_SEL_BIT		BIT(2)
+@@ -109,7 +116,7 @@
+ #define AUTO_SRC_DETECT_BIT				BIT(3)
+ #define HVDCP_EN_BIT					BIT(2)
+ 
+-#define USBIN_LOAD_CFG					0x65
++#define USBIN_LOAD_CFG					0x365
+ #define ICL_OVERRIDE_AFTER_APSD_BIT			BIT(4)
+ 
+ #define USBIN_ICL_OPTIONS				0x366
+@@ -204,6 +211,7 @@
+ #define CURRENT_MAX_UA					DCP_CURRENT_UA
+ /* clang-format on */
+ 
++/* BATTERY_CHARGER_STATUS_1[2:0] on SMB2 */
+ enum charger_status {
+ 	TRICKLE_CHARGE = 0,
+ 	PRE_CHARGE,
+@@ -215,6 +223,22 @@
+ 	DISABLE_CHARGE,
+ };
+ 
++/*
++ * BATTERY_CHARGER_STATUS_1[2:0] on SMB5 uses a different encoding
++ * (downstream smb5-reg.h): only FULLON, TAPER, TERMINATE and DISABLE
++ * share their value with SMB2.
++ */
++enum smb5_charger_status {
++	SMB5_INHIBIT_CHARGE = 0,
++	SMB5_TRICKLE_CHARGE,
++	SMB5_PRE_CHARGE,
++	SMB5_FULLON_CHARGE,
++	SMB5_TAPER_CHARGE,
++	SMB5_TERMINATE_CHARGE,
++	SMB5_PAUSE_CHARGE,
++	SMB5_DISABLE_CHARGE,
++};
++
+ struct smb_init_register {
+ 	u16 addr;
+ 	u8 mask;
+@@ -363,7 +387,7 @@
+ 		mask = SMB2_CHARGER_ERROR_STATUS_BAT_OV_BIT;
+ 		break;
+ 	case SMB5:
+-		reg = BATTERY_CHARGER_STATUS_7;
++		reg = BATTERY_CHARGER_STATUS_2;
+ 		mask = SMB5_CHARGER_ERROR_STATUS_BAT_OV_BIT;
+ 		break;
+ 	}
+@@ -372,7 +396,26 @@
+ 	if (rc)
+ 		return rc;
+ 
+-	return !!(reg & mask);
++	return !!(val & mask);
++}
++
++static int smb5_decode_status(unsigned int stat)
++{
++	switch (stat) {
++	case SMB5_TRICKLE_CHARGE:
++	case SMB5_PRE_CHARGE:
++	case SMB5_FULLON_CHARGE:
++	case SMB5_TAPER_CHARGE:
++		return POWER_SUPPLY_STATUS_CHARGING;
++	case SMB5_TERMINATE_CHARGE:
++	case SMB5_INHIBIT_CHARGE:
++		return POWER_SUPPLY_STATUS_FULL;
++	case SMB5_PAUSE_CHARGE:
++	case SMB5_DISABLE_CHARGE:
++		return POWER_SUPPLY_STATUS_NOT_CHARGING;
++	default:
++		return POWER_SUPPLY_STATUS_UNKNOWN;
++	}
+ }
+ 
+ static int smb_get_prop_status(struct smb_chip *chip, int *val)
+@@ -407,6 +450,11 @@
+ 
+ 	stat = stat & BATTERY_CHARGER_STATUS_MASK;
+ 
++	if (chip->gen == SMB5) {
++		*val = smb5_decode_status(stat);
++		return rc;
++	}
++
+ 	switch (stat) {
+ 	case TRICKLE_CHARGE:
+ 	case PRE_CHARGE:
+@@ -999,6 +1047,29 @@
+ };
+ 
+ 
++/*
++ * FLOAT_VOLTAGE_CFG encoding differs per generation. SMB5 (pm8150b, pm6150,
++ * pm7250b) is 3.6 V + 10 mV/step (downstream qpnp-smb5.c smb5_pm8150b_params);
++ * the SMB2 formula programs 0x7a for 4.40 V, which an SMB5 decodes as 4.82 V.
++ * Round down on SMB5 so the float never exceeds what the battery allows.
++ */
++static int smb_float_voltage_raw(struct smb_chip *chip, int uv)
++{
++	switch (chip->gen) {
++	case SMB2:
++		return (uv - SMB2_FLOAT_VOLTAGE_MIN_UV) /
++		       SMB2_FLOAT_VOLTAGE_STEP_UV + 1;
++	case SMB5:
++		if (uv < SMB5_FLOAT_VOLTAGE_MIN_UV ||
++		    uv > SMB5_FLOAT_VOLTAGE_MAX_UV)
++			return -EINVAL;
++		return (uv - SMB5_FLOAT_VOLTAGE_MIN_UV) /
++		       SMB5_FLOAT_VOLTAGE_STEP_UV;
++	}
++
++	return -EINVAL;
++}
++
+ static int smb_init_hw(struct smb_chip *chip, const struct smb_init_register *init_seq, size_t len)
+ {
+ 	int rc, i;
+@@ -1121,7 +1192,10 @@
+ 		return dev_err_probe(chip->dev, rc,
+ 				     "Failed to init status change work\n");
+ 
+-	rc = (chip->batt_info->voltage_max_design_uv - 3487500) / 7500 + 1;
++	rc = smb_float_voltage_raw(chip, chip->batt_info->voltage_max_design_uv);
++	if (rc < 0)
++		return dev_err_probe(chip->dev, rc, "Invalid vbat max %d uV\n",
++				     chip->batt_info->voltage_max_design_uv);
+ 	rc = regmap_update_bits(chip->regmap, chip->base + FLOAT_VOLTAGE_CFG,
+ 				FLOAT_VOLTAGE_SETTING_MASK, rc);
+ 	if (rc < 0)
+-- 
+2.51.0
+

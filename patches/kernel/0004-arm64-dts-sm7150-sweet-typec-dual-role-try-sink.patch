@@ -1,0 +1,32 @@
+diff --git a/arch/arm64/boot/dts/qcom/sm7150-xiaomi-sweet.dts b/arch/arm64/boot/dts/qcom/sm7150-xiaomi-sweet.dts
+index b04002d..06707f0 100644
+--- a/arch/arm64/boot/dts/qcom/sm7150-xiaomi-sweet.dts
++++ b/arch/arm64/boot/dts/qcom/sm7150-xiaomi-sweet.dts
+@@ -582,3 +582,27 @@
+ 		line-name = "cam-mipi-switch-sel-macro";
+ 	};
+ };
++
++/*
++ * Charging: make the Type-C port dual-role with Try.SNK.
++ *
++ * sm7150-xiaomi-common.dtsi declares the connector power-role = "source" with
++ * no sink-pdos, so TCPM runs the port source-only: attached to a host it
++ * sources VBUS itself (the phone drains into the host) and against a plain
++ * charger nothing attaches. The SMB5 charger then never sees usb-in
++ * (ONLINE=0, USB_TYPE Unknown) and the phone never charges.
++ *
++ * Dual-role + Try.SNK keeps OTG working while preferring sink; the sink PDO
++ * mirrors the existing 5 V / 3 A source PDO. Overrides by node name only,
++ * never edits the common dtsi.
++ */
++&pm6150_typec {
++	connector {
++		power-role = "dual";
++		try-power-role = "sink";
++
++		sink-pdos = <PDO_FIXED(5000, 3000, PDO_FIXED_DUAL_ROLE |
++				       PDO_FIXED_USB_COMM | PDO_FIXED_DATA_SWAP)>;
++		op-sink-microwatt = <10000000>;
++	};
++};

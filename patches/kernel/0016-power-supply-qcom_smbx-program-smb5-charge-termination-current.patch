@@ -1,0 +1,144 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Parsa Jafari <parsajfri42@gmail.com>
+Date: Fri, 26 Sep 2026 14:01:00 -0600
+Subject: [PATCH] power: supply: qcom_smbx: program SMB5 charge termination
+ current
+
+Termination was left at whatever the PMIC came up with. On sweet (r53) the
+ADC termination threshold CHGR_ADC_ITERM_UP_THD (0x1067-0x1068) read
+0xfeb9 = -327 LSB = 100 mA at 10 A / 32767 per LSB (encoding from
+downstream qpnp-smb5.c smb5_configure_iterm_thresholds_adc). Nothing in
+Linux sets it.
+
+Program it from the battery's charge-term-current-microamp, the same way
+downstream does for qcom,chg-term-src = <1> (ADC): signed big-endian,
+negative for charge current. Warn if CHGR_ENG_CHARGING_CFG selects analog
+termination, because then the ADC threshold is not used. Downstream only
+reads that bit; it doesn't set it, so neither does this.
+
+sweet: set charge-term-current-microamp = 200 mA, the downstream value
+(qcom,chg-term-current-ma = <(-200)> in sweet-sdmmagpie.dtsi). The
+register should then read 0xfd71.
+
+Seen on hw (sweet, r62, 2026-09-26): the charger reaches TERMINATE
+(0x1006 = 0x45) and reports Full at 4.400 V with the 200 mA threshold.
+The charger can only terminate once the float is right, so this depends
+on the float voltage fix.
+---
+ arch/arm64/boot/dts/qcom/sm7150-xiaomi-sweet.dts |   10 +++
+ drivers/power/supply/qcom_smbx.c                 |   62 +++++++++++++++++++++++
+ 2 files changed, 72 insertions(+)
+
+diff --git a/drivers/power/supply/qcom_smbx.c b/drivers/power/supply/qcom_smbx.c
+--- a/drivers/power/supply/qcom_smbx.c
++++ b/drivers/power/supply/qcom_smbx.c
+@@ -13,6 +13,7 @@
+ #include <linux/iio/consumer.h>
+ #include <linux/interrupt.h>
+ #include <linux/kernel.h>
++#include <linux/math64.h>
+ #include <linux/minmax.h>
+ #include <linux/module.h>
+ #include <linux/platform_device.h>
+@@ -81,6 +82,18 @@
+ #define SMB2_SOC_LT_CHG_RECHARGE_THRESH_SEL_BIT		BIT(2)
+ #define SMB2_VBT_LT_CHG_RECHARGE_THRESH_SEL_BIT		BIT(1)
+ 
++/*
++ * SMB5 ADC-based charge termination (downstream smb5-reg.h / qpnp-smb5.c).
++ * The thresholds are signed big-endian 16-bit values in units of
++ * 10 A / 32767, negative meaning charge current. Termination fires in
++ * taper once the battery current rises above the UP threshold.
++ */
++#define SMB5_CHGR_ADC_ITERM_UP_THD_MSB			0x67
++#define SMB5_ADC_ITERM_RANGE_UA				10000000
++#define SMB5_ADC_ITERM_MASK				32767
++#define SMB5_CHGR_ENG_CHARGING_CFG			0xC0
++#define SMB5_CHGR_ITERM_USE_ANALOG_BIT			BIT(3)
++
+ #define SMB5_CHARGE_RCHG_SOC_THRESHOLD_CFG_REG		0x7D
+ #define SMB5_CHARGE_RCHG_SOC_THRESHOLD_CFG_MASK		GENMASK(7, 0)
+ 
+@@ -1070,6 +1083,51 @@
+ 	return -EINVAL;
+ }
+ 
++/*
++ * Program the ADC termination threshold from the battery's
++ * charge-term-current-microamp. Without it the hardware keeps whatever
++ * the bootloader left there.
++ */
++static int smb5_set_term_current(struct smb_chip *chip)
++{
++	int iterm_ua = chip->batt_info->charge_term_current_ua;
++	unsigned int cfg;
++	s16 raw;
++	u8 buf[2];
++	int rc;
++
++	if (chip->gen != SMB5 || iterm_ua <= 0)
++		return 0;
++
++	if (iterm_ua > SMB5_ADC_ITERM_RANGE_UA)
++		return dev_err_probe(chip->dev, -EINVAL,
++				     "termination current %d uA out of range\n",
++				     iterm_ua);
++
++	raw = -div_s64((s64)iterm_ua * SMB5_ADC_ITERM_MASK,
++		       SMB5_ADC_ITERM_RANGE_UA);
++	buf[0] = (u16)raw >> 8;
++	buf[1] = (u16)raw & 0xff;
++
++	rc = regmap_bulk_write(chip->regmap,
++			       chip->base + SMB5_CHGR_ADC_ITERM_UP_THD_MSB,
++			       buf, sizeof(buf));
++	if (rc < 0)
++		return dev_err_probe(chip->dev, rc,
++				     "Couldn't set termination current\n");
++
++	rc = regmap_read(chip->regmap, chip->base + SMB5_CHGR_ENG_CHARGING_CFG,
++			 &cfg);
++	if (!rc && (cfg & SMB5_CHGR_ITERM_USE_ANALOG_BIT))
++		dev_warn(chip->dev,
++			 "analog termination selected, ADC threshold unused\n");
++
++	dev_dbg(chip->dev, "termination current %d uA (raw %#06x)\n",
++		iterm_ua, (u16)raw);
++
++	return 0;
++}
++
+ static int smb_init_hw(struct smb_chip *chip, const struct smb_init_register *init_seq, size_t len)
+ {
+ 	int rc, i;
+@@ -1201,6 +1259,10 @@
+ 	if (rc < 0)
+ 		return dev_err_probe(chip->dev, rc, "Couldn't set vbat max\n");
+ 
++	rc = smb5_set_term_current(chip);
++	if (rc < 0)
++		return rc;
++
+ 	rc = smb_init_irq(chip, &irq, "bat-ov", smb_handle_batt_overvoltage);
+ 	if (rc < 0)
+ 		return rc;
+diff --git a/arch/arm64/boot/dts/qcom/sm7150-xiaomi-sweet.dts b/arch/arm64/boot/dts/qcom/sm7150-xiaomi-sweet.dts
+--- a/arch/arm64/boot/dts/qcom/sm7150-xiaomi-sweet.dts
++++ b/arch/arm64/boot/dts/qcom/sm7150-xiaomi-sweet.dts
+@@ -724,3 +724,13 @@
+ &pm6150_qgauge {
+ 	power-supplies = <&pm6150_charger>;
+ };
++
++/*
++ * Charge termination: stop once the charge current in taper falls below
++ * 200 mA, sweet's downstream value (qcom,chg-term-current-ma = <(-200)>,
++ * ADC source, in sweet-sdmmagpie.dtsi). Without it the threshold stays at
++ * whatever the PMIC came up with: 100 mA read on r53, not set by Linux.
++ */
++&battery {
++	charge-term-current-microamp = <200000>;
++};
+-- 
+2.51.0
+

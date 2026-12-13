@@ -1,0 +1,157 @@
+From: Parsa Jafari <parsajfri42@gmail.com>
+Subject: [PATCH] power: supply: qcom_smbx: add charge_behaviour (inhibit-charge) for bypass charging
+
+Expose POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR on the charger: "inhibit-charge"
+clears CHARGING_ENABLE_CMD, so the battery is left alone while the input
+keeps powering the system (bypass charging). Unlike writing 0 to "status"
+(USBIN suspend), the phone does not run from the battery.
+
+Also report the input voltage and current whenever the input is online, not
+only while charging: in bypass the input still carries the whole load.
+
+Seen on hw (sweet, r55 + this module): inhibit-charge -> status
+"Not charging", battery 0..-3 mA, USBIN 5.1 V / ~80 mA; auto -> charging
+~440 mA again.
+---
+--- a/drivers/power/supply/qcom_smbx.c	2026-09-26 19:37:19.361824581 -0600
++++ b/drivers/power/supply/qcom_smbx.c	2026-09-26 19:37:19.362824587 -0600
+@@ -364,6 +364,7 @@
+ };
+ 
+ static enum power_supply_property smb_properties[] = {
++	POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR,
+ 	POWER_SUPPLY_PROP_MANUFACTURER,
+ 	POWER_SUPPLY_PROP_MODEL_NAME,
+ 	POWER_SUPPLY_PROP_CURRENT_MAX,
+@@ -377,16 +378,6 @@
+ 	POWER_SUPPLY_PROP_USB_TYPE,
+ };
+ 
+-static bool smb_is_charging(struct smb_chip *chip)
+-{
+-	int rc;
+-	union power_supply_propval status;
+-
+-	rc = power_supply_get_property(chip->chg_psy, POWER_SUPPLY_PROP_STATUS,
+-				       &status);
+-	return !(rc < 0 || status.intval != POWER_SUPPLY_STATUS_CHARGING);
+-}
+-
+ static int smb_get_prop_usb_online(struct smb_chip *chip, int *val)
+ {
+ 	unsigned int stat;
+@@ -602,11 +593,7 @@
+ 		return rc;
+ 	}
+ 
+-	if (!smb_is_charging(chip)) {
+-		*val = 0;
+-		return rc;
+-	}
+-
++	/* Online, not charging: bypass, the input still carries the load */
+ 	*val = DIV_ROUND_CLOSEST(*val * 100, buck_scale);
+ 
+ 	return rc;
+@@ -914,7 +901,15 @@
+ static int smb_get_iio_chan(struct smb_chip *chip, struct iio_channel *chan,
+ 			     int *val)
+ {
+-	if (!smb_is_charging(chip)) {
++	int usb_online = 0;
++
++	/*
++	 * Gate on the input being present, not on charging: with charging
++	 * inhibited (bypass) the input still powers the system, and its
++	 * voltage and current are exactly what the user wants to see.
++	 */
++	smb_get_prop_usb_online(chip, &usb_online);
++	if (!usb_online) {
+ 		*val = 0;
+ 		return 0;
+ 	}
+@@ -1010,6 +1005,49 @@
+ 	return -EINVAL;
+ }
+ 
++/*
++ * charge_behaviour: "inhibit-charge" clears the charger's charging-enable
++ * command, so the battery is neither charged nor (below the input limit)
++ * drained while the input keeps powering the system: bypass charging. The
++ * input itself stays on, unlike writing 0 to "status" (USBIN suspend), which
++ * runs the phone from the battery.
++ */
++static int smb_get_charge_behaviour(struct smb_chip *chip, int *val)
++{
++	unsigned int cmd;
++	int rc;
++
++	rc = regmap_read(chip->regmap, chip->base + CHARGING_ENABLE_CMD, &cmd);
++	if (rc < 0)
++		return rc;
++
++	*val = (cmd & CHARGING_ENABLE_CMD_BIT) ?
++		POWER_SUPPLY_CHARGE_BEHAVIOUR_AUTO :
++		POWER_SUPPLY_CHARGE_BEHAVIOUR_INHIBIT_CHARGE;
++	return 0;
++}
++
++static int smb_set_charge_behaviour(struct smb_chip *chip, int behaviour)
++{
++	int rc;
++
++	switch (behaviour) {
++	case POWER_SUPPLY_CHARGE_BEHAVIOUR_AUTO:
++	case POWER_SUPPLY_CHARGE_BEHAVIOUR_INHIBIT_CHARGE:
++		break;
++	default:
++		return -EINVAL;
++	}
++
++	rc = regmap_update_bits(chip->regmap, chip->base + CHARGING_ENABLE_CMD,
++				CHARGING_ENABLE_CMD_BIT,
++				behaviour == POWER_SUPPLY_CHARGE_BEHAVIOUR_AUTO ?
++				CHARGING_ENABLE_CMD_BIT : 0);
++	if (!rc)
++		power_supply_changed(chip->chg_psy);
++	return rc;
++}
++
+ static int smb_get_property(struct power_supply *psy,
+ 			     enum power_supply_property psp,
+ 			     union power_supply_propval *val)
+@@ -1051,6 +1089,8 @@
+ 		return smb_get_prop_health(chip, &val->intval);
+ 	case POWER_SUPPLY_PROP_USB_TYPE:
+ 		return smb_apsd_get_charger_type(chip, &val->intval);
++	case POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR:
++		return smb_get_charge_behaviour(chip, &val->intval);
+ 	default:
+ 		dev_err(chip->dev, "invalid property: %d\n", psp);
+ 		return -EINVAL;
+@@ -1075,6 +1115,8 @@
+ 		return smb_set_current_limit(chip, val->intval);
+ 	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT:
+ 		return smb_set_fcc(chip, val->intval);
++	case POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR:
++		return smb_set_charge_behaviour(chip, val->intval);
+ 	default:
+ 		dev_err(chip->dev, "No setter for property: %d\n", psp);
+ 		return -EINVAL;
+@@ -1088,6 +1130,7 @@
+ 	case POWER_SUPPLY_PROP_STATUS:
+ 	case POWER_SUPPLY_PROP_CURRENT_MAX:
+ 	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT:
++	case POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR:
+ 		return 1;
+ 	default:
+ 		return 0;
+@@ -1150,6 +1193,8 @@
+ 		     BIT(POWER_SUPPLY_USB_TYPE_CDP) |
+ 		     BIT(POWER_SUPPLY_USB_TYPE_DCP) |
+ 		     BIT(POWER_SUPPLY_USB_TYPE_UNKNOWN),
++	.charge_behaviours = BIT(POWER_SUPPLY_CHARGE_BEHAVIOUR_AUTO) |
++			     BIT(POWER_SUPPLY_CHARGE_BEHAVIOUR_INHIBIT_CHARGE),
+ 	.properties = smb_properties,
+ 	.num_properties = ARRAY_SIZE(smb_properties),
+ 	.get_property = smb_get_property,

@@ -1,0 +1,68 @@
+From: Parsa Jafari <parsajfri42@gmail.com>
+Date: Sat, 26 Sep 2026 17:00:00 -0600
+Subject: [PATCH] arm64: dts: qcom: sm7150-xiaomi-sweet: add the CS-Voice
+ call front-end
+
+Give sweet's sound card the hostless CS-Voice front-end from the q6voice
+driver, so that q6voiced can start and stop the ADSP voice session when
+ModemManager reports a call. No samples cross the CPU and the link has
+no codec: which back-ends the call uses is set from the mixer, the way
+stock's voicemmode1-call path does it (mixer_paths_overlay_static.xml
+in the stock vendor image):
+
+  downlink  "PRI_MI2S_RX Voice Mixer CS-Voice"  -> the AW88263S amps
+            (earpiece = top amp in its Receiver profile, speakerphone =
+            both amps in Music, like stock's "handset"/"voice-speaker")
+  uplink    "CS-Voice Capture Mixer TX_CODEC_DMA_TX_3" -> WCD9375 mics
+            (needs the TX macro/SoundWire back-end, not in this patch)
+
+q6voice starts the DSP session only once both directions of the PCM are
+open, so a call has no audio until an uplink back-end exists.
+
+The node is added through a path reference to /sound, anchored after
+&sdhc_2, so it lands after every link that 0031's earlier &{/sound}
+block (anchored after &remoteproc_mpss) adds, and does not renumber
+their PCMs. Its own PCM device number depends on the links before it:
+read it from /proc/asound/pcm rather than assuming one.
+
+Needs 0032-0035 and CONFIG_SND_SOC_QDSP6_Q6VOICE=m; without the driver
+the q6voice-dais node has no driver and the sound card defers, losing
+speaker playback too.
+
+Verification: sm7150-xiaomi-sweet.dtb builds at W=1 with no new dtc
+warnings and has /sound/cs-voice-dai-link. Unverified on hardware.
+
+Signed-off-by: Parsa Jafari <parsajfri42@gmail.com>
+---
+ arch/arm64/boot/dts/qcom/sm7150-xiaomi-sweet.dts |   19 +++++++++++++++++++
+ 1 file changed, 19 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/qcom/sm7150-xiaomi-sweet.dts b/arch/arm64/boot/dts/qcom/sm7150-xiaomi-sweet.dts
+--- a/arch/arm64/boot/dts/qcom/sm7150-xiaomi-sweet.dts
++++ b/arch/arm64/boot/dts/qcom/sm7150-xiaomi-sweet.dts
+@@ -273,6 +273,25 @@
+ 	status = "okay";
+ };
+ 
++/*
++ * Circuit-switched / VoLTE call audio. The call never crosses the CPU: the
++ * modem's vocoder and the AFE ports meet inside the ADSP's voice services
++ * (MVM/CVS/CVP). This hostless front-end only exists so that opening its PCM
++ * (q6voiced does that when ModemManager reports a call) starts the DSP voice
++ * session. It has no codec; the downlink back-end is chosen with
++ * "PRI_MI2S_RX Voice Mixer CS-Voice" (the AW88263S amps, like stock's
++ * voicemmode1-call path), the uplink with "CS-Voice Capture Mixer <TX port>".
++ */
++&{/sound} {
++	cs-voice-dai-link {
++		link-name = "CS-Voice";
++
++		cpu {
++			sound-dai = <&q6voicedai CS_VOICE>;
++		};
++	};
++};
++
+ &tlmm {
+ 	amp_t_int_default: amp-t-int-default-state {
+ 		pins = "gpio93";

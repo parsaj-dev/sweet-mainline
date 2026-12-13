@@ -1,0 +1,56 @@
+From: Parsa Jafari <parsajfri42@gmail.com>
+Date: Sat, 26 Sep 2026 17:39:35 -0600
+Subject: [PATCH] usb: typec: tcpm: qcom-pmic-typec: keep VBUS present across a 9 V PD transition
+
+Seen on hw (sweet, PM6150 SMB5, PD wall charger offering 5/9/15/20 V + PPS):
+selecting a 9 V sink capability, the source accepts and ~49 ms into
+SNK_TRANSITION_SINK the port reports "VBUS off"; TCPM goes unattached, CC
+drops and the source hard-resets, 35 times in 16 s. TYPEC_VBUS_DETECT
+(MISC_STATUS bit 5) is not defined in the downstream SMB5 register map and
+evidently deasserts while VBUS ramps above 5 V; downstream judges VBUS by
+the USBIN plug-in real-time status instead.
+
+Fall back to USBIN_PLUGIN_RT_STS when TYPEC_VBUS_DETECT is clear. Built in
+(CONFIG_TYPEC_QCOM_PMIC=y), so unverified until the next full kernel build.
+---
+--- a/drivers/usb/typec/tcpm/qcom/qcom_pmic_typec_port.c
++++ b/drivers/usb/typec/tcpm/qcom/qcom_pmic_typec_port.c
+@@ -49,6 +49,13 @@
+ #define TYPEC_SM_VBUS_VSAFE0V				BIT(6)
+ #define TYPEC_SM_USBIN_LT_LV				BIT(7)
+ 
++/*
++ * The charger's USBIN interrupt real-time status, at the same offset from the
++ * Type-C block on every SMB5-generation PMIC (USBIN 0x1300, Type-C 0x1500).
++ */
++#define TYPEC_USBIN_INT_RT_STS_OFFSET			(-0x1f0)
++#define USBIN_PLUGIN_RT_STS				BIT(4)
++
+ #define TYPEC_MISC_STATUS_REG				0x0B
+ #define TYPEC_WATER_DETECTION_STATUS			BIT(7)
+ #define SNK_SRC_MODE					BIT(6)
+@@ -287,7 +294,23 @@
+ 
+ 	dev_dbg(dev, "get_vbus: 0x%08x detect %d\n", misc, !!(misc & TYPEC_VBUS_DETECT));
+ 
+-	return !!(misc & TYPEC_VBUS_DETECT);
++	if (misc & TYPEC_VBUS_DETECT)
++		return 1;
++
++	/*
++	 * TYPEC_VBUS_DETECT drops out while VBUS moves above 5 V, so a PD
++	 * request for 9 V reads as "VBUS off" ~50 ms into SNK_TRANSITION_SINK
++	 * and TCPM detaches. The charger's USBIN plug-in status (what the
++	 * downstream driver uses for VBUS presence) stays valid across the
++	 * whole 5-9 V window.
++	 */
++	ret = regmap_read(pmic_typec_port->regmap,
++			  pmic_typec_port->base + TYPEC_USBIN_INT_RT_STS_OFFSET,
++			  &misc);
++	if (ret)
++		return 0;
++
++	return !!(misc & USBIN_PLUGIN_RT_STS);
+ }
+ 
+ static int qcom_pmic_typec_port_vbus_toggle(struct pmic_typec_port *pmic_typec_port, bool on)

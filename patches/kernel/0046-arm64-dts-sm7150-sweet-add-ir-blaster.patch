@@ -1,0 +1,54 @@
+From: Parsa Jafari <parsajfri42@gmail.com>
+Date: Sat, 26 Sep 2026 17:10:00 -0600
+Subject: [PATCH] arm64: dts: sm7150-sweet: add the IR blaster
+
+sweet's IR LED hangs off the MOSI line of QUP SE8 (spi@a88000), the serial
+engine the bootloader leaves in SPI mode (which is why the DT already
+drops the debug UART on it). The stock dtbo (entry 19) has
+qupv3_se8_spi { irled@0 { "ir-spi"; spi-max-frequency = <19200000>; } }
+and no supply; toco and tucana describe the same thing with the mainline
+"ir-spi-led" binding. Enable spi8 with the IR LED, and give the pins the
+stock qupv3_se8_spi_active config (6 mA, no bias).
+
+Seen on hw (r62): spi8.0 binds to ir-spi and /dev/lirc0 is send-capable.
+Not yet seen: light from the LED. Its polarity (led-active-low) is not
+known from the stock DT and is assumed active-high.
+---
+--- a/arch/arm64/boot/dts/qcom/sm7150-xiaomi-sweet.dts
++++ b/arch/arm64/boot/dts/qcom/sm7150-xiaomi-sweet.dts
+@@ -210,6 +210,35 @@
+ 	firmware-name = "qcom/sm7150/xiaomi/sweet/ipa_fws.mbn";
+ };
+ 
++/*
++ * IR blaster: an IR LED switched by the MOSI line of QUP SE8 (spi@a88000),
++ * the serial engine the bootloader leaves in SPI mode (see the chosen node
++ * and &uart8). Stock dtbo entry 19: qupv3_se8_spi { irled@0 { "ir-spi";
++ * spi-max-frequency = <19200000>; }; }, no supply. Pins as the stock
++ * qupv3_se8_spi_active state: gpio42-45 qup12, 6 mA, no bias.
++ * Same wiring as sm7150-xiaomi-toco/tucana.
++ */
++&qup_spi8_spi {
++	drive-strength = <6>;
++	bias-disable;
++};
++
++&qup_spi8_cs {
++	drive-strength = <6>;
++	bias-disable;
++};
++
++&spi8 {
++	status = "okay";
++
++	irled@0 {
++		compatible = "ir-spi-led";
++		reg = <0x0>;
++
++		spi-max-frequency = <19200000>;
++	};
++};
++
+ &nfc_default {
+ 	pins = "gpio31", "gpio36", "gpio66";
+ };

@@ -1,0 +1,59 @@
+From: Parsa Jafari <parsajfri42@gmail.com>
+Date: Sat, 26 Sep 2026 17:00:00 -0600
+Subject: [PATCH] arm64: dts: qcom: sm7150: use the sdmmagpie PSCI IDs for CX-off and AOSS sleep
+
+The sm7150 cluster domain idle states were copied from sc7180 and carry
+its composite PSCI state IDs: 0x41001244 (CX retention) and 0x4100b244
+(AOSS sleep). SM7150 runs sdmmagpie firmware, and its downstream
+lpm-levels (sweet's sdmmagpie-pm.dtsi) builds these two states from the
+cluster psci-mode 0x224 ("cx-off") and 0xc24 ("llcc-off", AOSS sleep),
+shifted by 4, plus the CPU rail-pc mode, affinity level 1 and the reset
+bit (lpm-levels.c: state_id = (mode << shift) | reset << 30 | aff << 24).
+That gives 0x41002244 and 0x4100c244. 0x4100c244 is also what sdm670,
+sdm845 and sm8150 use for the same state.
+
+Measured on sweet (r62, screen off, on USB power, ~20 min uptime):
+cluster S1 (cx_ret) holds the cluster ~99 % of idle time, S2 (AOSS) was
+never entered, and the RPMh stats read aosd=0, cxsd=0, ddr=0. With the
+wrong IDs the firmware is asked for a cluster state it does not define,
+so even when S2 is picked (s2idle picks it unconditionally) it cannot
+reach AOSS sleep. surya (same SoC) reports aosd/cxsd/ddr stuck at 0
+across real 10-minute suspends.
+
+Entry/exit/residency values are unchanged: they already match the
+downstream table.
+
+Compile-checked (dtb, W=1). Unverified on hw: nothing here proves the
+firmware accepts the new IDs or that AOSS sleep follows (other votes can
+still hold CX). See contrib/efficiency/README.md for the check.
+---
+diff --git a/arch/arm64/boot/dts/qcom/sm7150.dtsi b/arch/arm64/boot/dts/qcom/sm7150.dtsi
+--- a/arch/arm64/boot/dts/qcom/sm7150.dtsi
++++ b/arch/arm64/boot/dts/qcom/sm7150.dtsi
+@@ -435,9 +435,16 @@
+ 				min-residency-us = <6118>;
+ 			};
+ 
++			/*
++			 * The CX-off and AOSS-sleep composite state IDs follow the
++			 * sdmmagpie firmware (downstream lpm-levels: cluster
++			 * psci-mode 0x224 and 0xc24, shift 4). The SC7180 values
++			 * (0x41001244, 0x4100b244) do not apply here. SDM670,
++			 * SDM845 and SM8150 use the same 0x4100c244.
++			 */
+ 			cluster_sleep_cx_ret: cluster-sleep-1 {
+ 				compatible = "domain-idle-state";
+-				arm,psci-suspend-param = <0x41001244>;
++				arm,psci-suspend-param = <0x41002244>;
+ 				entry-latency-us = <3638>;
+ 				exit-latency-us = <4562>;
+ 				min-residency-us = <8467>;
+@@ -445,7 +452,7 @@
+ 
+ 			cluster_aoss_sleep: cluster-sleep-2 {
+ 				compatible = "domain-idle-state";
+-				arm,psci-suspend-param = <0x4100b244>;
++				arm,psci-suspend-param = <0x4100c244>;
+ 				entry-latency-us = <3263>;
+ 				exit-latency-us = <6562>;
+ 				min-residency-us = <9826>;

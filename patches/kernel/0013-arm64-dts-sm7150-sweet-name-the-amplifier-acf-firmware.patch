@@ -1,0 +1,57 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Parsa Jafari <parsajfri42@gmail.com>
+Date: Sat, 26 Sep 2026 13:46:00 -0400
+Subject: [PATCH] arm64: dts: qcom: sm7150-xiaomi-sweet: name the
+ amplifier ACF firmware
+
+With 0012 the aw88261 driver binds the two AW88263S amps. Its component
+probe then requests an ACF container and fails the whole sound card if
+the file is missing; the default name (aw88261_acf.bin) does not exist
+anywhere. Point both amps at Xiaomi's own ACF for this chip,
+aw882xx_pid_2032_acf.bin, installed next to adsp.mbn.
+
+Checked offline against the mainline parser (aw88395_lib.c): the file
+has ACF id 0x0a15f908, hdr_version 1, 4 DDT entries of type 2
+(default-type, matched by awinic,audio-channel), channel 0 and 1, each
+with profile 0 (music) and 10 (receiver), data type 4 (HDR_REG); the
+sizes add up to the file length and every entry's CRC8 matches.
+
+The file itself is proprietary and not in firmware-xiaomi-sweet: it has
+to be copied from the stock vendor partition
+(/vendor/firmware/awinic/aw882xx_pid_2032_acf.bin) to
+/usr/lib/firmware/qcom/sm7150/xiaomi/sweet/ on the rootfs.
+
+Override appended via &label; no existing line is changed.
+
+Verified: sm7150-xiaomi-sweet.dtb builds; firmware-name is present on
+both amp nodes in the decompiled DTB.
+NOT verified on hardware.
+---
+ arch/arm64/boot/dts/qcom/sm7150-xiaomi-sweet.dts | 15 +++++++++++++++
+ 1 file changed, 15 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/qcom/sm7150-xiaomi-sweet.dts b/arch/arm64/boot/dts/qcom/sm7150-xiaomi-sweet.dts
+--- a/arch/arm64/boot/dts/qcom/sm7150-xiaomi-sweet.dts
++++ b/arch/arm64/boot/dts/qcom/sm7150-xiaomi-sweet.dts
+@@ -242,6 +242,21 @@
+ 	};
+ };
+ 
++/*
++ * Both AW88263S amplifiers take their register profiles from Xiaomi's ACF
++ * container (profile 0 = music, profile 10 = receiver; dev_index 0 = top,
++ * 1 = bottom, matching awinic,audio-channel). The file is not
++ * redistributable: copy /vendor/firmware/awinic/aw882xx_pid_2032_acf.bin
++ * from the stock vendor partition to this path.
++ */
++&mic_amp {
++	firmware-name = "qcom/sm7150/xiaomi/sweet/aw882xx_pid_2032_acf.bin";
++};
++
++&speaker_amp {
++	firmware-name = "qcom/sm7150/xiaomi/sweet/aw882xx_pid_2032_acf.bin";
++};
++
+ &remoteproc_adsp {
+ 	firmware-name = "qcom/sm7150/xiaomi/sweet/adsp.mbn";
+ };

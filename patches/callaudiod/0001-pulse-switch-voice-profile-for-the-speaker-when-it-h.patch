@@ -1,0 +1,173 @@
+From d39690de969038fca881f2a2ef5f583db8b7dae6 Mon Sep 17 00:00:00 2001
+From: Parsa Jafari <parsajfri42@gmail.com>
+Date: Sat, 26 Sep 2026 19:03:42 -0600
+Subject: [PATCH] pulse: switch voice profile for the speaker when it has no
+ port on the call sink
+
+PulseAudio >= 15 gives every UCM device its own mapping and never puts two
+devices sharing a PCM in the same profile. On cards whose earpiece and
+speaker share a PCM (Xiaomi Redmi Note 10 Pro), 'Voice Call (Earpiece)'
+and 'Voice Call (Speaker)' are separate profiles, the in-call sink has no
+speaker port, and EnableSpeaker failed.
+
+When the target port isn't on the sink during a call, pick the available
+voice profile that does (or, to disable, doesn't) contain the speaker port.
+At hang-up the switch back to the default profile drops the speaker, so the
+usual speaker-disable is skipped there: it would race that switch.
+---
+ src/cad-pulse.c | 118 +++++++++++++++++++++++++++++++++++++++++++++++-
+ 1 file changed, 117 insertions(+), 1 deletion(-)
+
+diff --git a/src/cad-pulse.c b/src/cad-pulse.c
+index ba6f624..6249dc7 100644
+--- a/src/cad-pulse.c
++++ b/src/cad-pulse.c
+@@ -44,6 +44,7 @@ struct _CadPulse
+     int source_id;
+ 
+     gboolean has_voice_profile;
++    gboolean speaker_via_profile;
+     gchar *speaker_port;
+     gchar *earpiece_port;
+ 
+@@ -912,6 +913,97 @@ static void set_card_profile(pa_context *ctx, const pa_card_info *info, int eol,
+     }
+ }
+ 
++/*
++ * PulseAudio >= 15 gives every UCM device its own mapping and never puts two
++ * devices sharing a PCM in the same profile. On cards whose earpiece and
++ * speaker share a PCM, "Voice Call (Earpiece)" and "Voice Call (Speaker)" are
++ * then separate profiles, and the in-call sink has no speaker port to switch
++ * to. In that case the speaker is enabled/disabled by switching the card to
++ * the voice profile that does/doesn't contain the speaker port.
++ */
++static gboolean sink_has_port(const pa_sink_info *info, const gchar *name)
++{
++    guint i;
++
++    if (!name)
++        return FALSE;
++
++    for (i = 0; i < info->n_ports; i++) {
++        if (g_strcmp0(info->ports[i]->name, name) == 0)
++            return TRUE;
++    }
++
++    return FALSE;
++}
++
++static gboolean profile_has_speaker(const pa_card_info *info, const pa_card_profile_info2 *profile)
++{
++    guint i, j;
++
++    for (i = 0; i < info->n_ports; i++) {
++        pa_card_port_info *port = info->ports[i];
++
++        if (port->direction != PA_DIRECTION_OUTPUT || port->type != PA_DEVICE_PORT_TYPE_SPEAKER)
++            continue;
++
++        for (j = 0; j < port->n_profiles; j++) {
++            if (g_strcmp0(port->profiles2[j]->name, profile->name) == 0)
++                return TRUE;
++        }
++    }
++
++    return FALSE;
++}
++
++static void set_speaker_profile(pa_context *ctx, const pa_card_info *info, int eol, void *data)
++{
++    CadPulseOperation *operation = data;
++    const pa_card_profile_info2 *target = NULL;
++    pa_operation *op = NULL;
++    guint i;
++
++    if (eol != 0)
++        return;
++
++    if (!info) {
++        g_critical("PA returned no card info (eol=%d)", eol);
++        return;
++    }
++
++    if (info->index != operation->pulse->card_id)
++        return;
++
++    for (i = 0; i < info->n_profiles; i++) {
++        pa_card_profile_info2 *profile = info->profiles2[i];
++
++        if (!profile->available ||
++            !g_str_has_prefix(profile->name, SND_USE_CASE_VERB_VOICECALL) ||
++            profile_has_speaker(info, profile) != !!operation->value)
++            continue;
++
++        if (!target || profile->priority > target->priority)
++            target = profile;
++    }
++
++    if (target) {
++        operation->pulse->speaker_via_profile = !!operation->value;
++        if (target != info->active_profile2) {
++            g_debug("switching to profile '%s' for speaker %s", target->name,
++                    operation->value ? "on" : "off");
++            op = pa_context_set_card_profile_by_index(ctx, operation->pulse->card_id,
++                                                      target->name,
++                                                      operation_complete_cb, operation);
++        }
++    } else {
++        g_warning("no voice profile %s the speaker", operation->value ? "with" : "without");
++    }
++
++    if (op)
++        pa_operation_unref(op);
++    else
++        operation_complete_cb(ctx, target != NULL, operation);
++}
++
+ static void set_output_port(pa_context *ctx, const pa_sink_info *info, int eol, void *data)
+ {
+     CadPulseOperation *operation = data;
+@@ -954,6 +1046,18 @@ static void set_output_port(pa_context *ctx, const pa_sink_info *info, int eol,
+             target_port = get_available_sink_port(info, operation->pulse->speaker_port);
+     }
+ 
++    if (operation->op && operation->op->type == CAD_OPERATION_ENABLE_SPEAKER &&
++        operation->pulse->has_voice_profile &&
++        operation->pulse->audio_mode == CALL_AUDIO_MODE_CALL &&
++        (operation->value ? !sink_has_port(info, target_port) : !target_port)) {
++        op = pa_context_get_card_info_by_index(ctx, operation->pulse->card_id,
++                                               set_speaker_profile, operation);
++        if (op) {
++            pa_operation_unref(op);
++            return;
++        }
++    }
++
+     g_debug("active port is '%s', target port is '%s'", info->active_port->name, target_port);
+ 
+     if (target_port && g_strcmp0(info->active_port->name, target_port) != 0) {
+@@ -1009,7 +1113,19 @@ void cad_pulse_select_mode(CallAudioMode mode, CadOperation *cad_op)
+          * If the card has a dedicated voice profile, disable speaker so it
+          * doesn't get automatically enabled for next call.
+          */
+-        if (operation->pulse->has_voice_profile) {
++        if (operation->pulse->speaker_via_profile) {
++            /*
++             * The speaker is a voice profile of its own, and the switch to
++             * the default profile below drops it. Disabling it here too would
++             * race that switch and could land back in a voice profile.
++             */
++            operation->pulse->speaker_via_profile = FALSE;
++            if (operation->pulse->speaker_state != CALL_AUDIO_SPEAKER_OFF) {
++                operation->pulse->speaker_state = CALL_AUDIO_SPEAKER_OFF;
++                g_object_set(operation->pulse->manager, "speaker-state",
++                             operation->pulse->speaker_state, NULL);
++            }
++        } else if (operation->pulse->has_voice_profile) {
+             CadOperation *disable_speaker_op = g_new0(CadOperation, 1);
+             disable_speaker_op->type = CAD_OPERATION_ENABLE_SPEAKER;
+ 
+-- 
+2.54.0
+

@@ -1,0 +1,108 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Parsa Jafari <parsajfri42@gmail.com>
+Date: Sat, 26 Sep 2026 17:00:00 -0600
+Subject: [PATCH] arm64: dts: qcom: sm7150-xiaomi-sweet: add selectable USB PD
+ sink capabilities
+
+The Type-C connector has one sink PDO, 5 V / 3 A (0004), so the phone
+never asks a PD charger for more than 5 V and there is no way to ask for
+less. The owner wants to pick the charging power: faster on a 9 V charger,
+or slower and cooler.
+
+TCPM already supports several capability sets through the connector's
+"capabilities" node (usb-connector.yaml, caps-N). It registers one
+usb_power_delivery device per set and implements the typec class pd_set
+operation, so writing a set's pdN name to
+/sys/class/typec/port0/select_usb_power_delivery swaps the sink PDOs and,
+from SNK_READY, renegotiates the live contract (tcpm_pd_set()). While
+unattached it only stores the set for the next attach. A non-PD source is
+not affected (the Type-C Rp current still applies).
+
+Three sets:
+- caps-0 "standard": 5 V / 3 A (15 W), what 0004 gives today. TCPM uses
+  caps-0 from boot, so nothing changes until userspace picks another set.
+- caps-1 "fast": 5 V / 3 A and 9 V / 2 A (18 W). TCPM picks the source PDO
+  with the most power that a sink PDO covers, so a 9 V charger gets asked
+  for 9 V / 2 A and a 5 V-only one still gets 5 V / 3 A.
+- caps-2 "gentle": 5 V / 1.5 A (7.5 W).
+
+Each set repeats the 5 V / 3 A source PDO: the port is dual-role, and once
+a capabilities node exists TCPM reads both PDO lists from every set and
+ignores the connector-level ones. No 12 V and no PPS, because the charger
+only accepts 5-9 V (qcom_smbx, next patches).
+
+scripts/power/charge-profile.sh maps the profile names to the pdN devices
+by their sink PDOs.
+
+Compile-checked (W=1); the decompiled DTB carries the three sets.
+
+Seen on hw (sweet, 2026-09-26/27): the selector lists pd0-pd2;
+standard <-> gentle renegotiate live without a disconnect (5 V / 3 A <->
+5 V / 1.5 A); the fast set gets 9000 mV x 2000 mA from a PD wall charger
+once the LN8000 input OVP is raised (the ln8000 patch). Before that the
+9 V request ended in a hard-reset loop. 9 V also needs the qcom_smbx 9 V
+input patch; without both, the fast set must not be selected on a 9 V
+charger.
+---
+ arch/arm64/boot/dts/qcom/sm7150-xiaomi-sweet.dts |   47 +++++++++++++++++++++++
+ 1 file changed, 47 insertions(+)
+
+--- a/arch/arm64/boot/dts/qcom/sm7150-xiaomi-sweet.dts
++++ b/arch/arm64/boot/dts/qcom/sm7150-xiaomi-sweet.dts
+@@ -660,6 +660,53 @@
+ };
+ 
+ /*
++ * Selectable USB PD sink capabilities. Userspace picks a set by writing its
++ * pdN name to /sys/class/typec/port0/select_usb_power_delivery; TCPM then
++ * renegotiates a live PD contract with the new sink PDOs. caps-0 is the set
++ * the port uses from boot and matches the single 5 V / 3 A set above, so
++ * nothing changes until a different set is selected.
++ *
++ *   caps-0 "standard": 5 V / 3 A              15 W
++ *   caps-1 "fast":     5 V / 3 A, 9 V / 2 A   18 W (9 V needs qcom_smbx's
++ *                      SMB5 9 V input handling)
++ *   caps-2 "gentle":   5 V / 1.5 A            7.5 W
++ *
++ * No 12 V and no PPS: the charger only allows 5-9 V input. Each set repeats
++ * the source PDO because the port is dual-role and TCPM reads both lists
++ * from every set once a capabilities node exists.
++ */
++&pm6150_typec {
++	connector {
++		capabilities {
++			caps-0 {
++				source-pdos = <PDO_FIXED(5000, 3000, PDO_FIXED_DUAL_ROLE |
++						 PDO_FIXED_USB_COMM | PDO_FIXED_DATA_SWAP)>;
++				sink-pdos = <PDO_FIXED(5000, 3000, PDO_FIXED_DUAL_ROLE |
++						       PDO_FIXED_USB_COMM | PDO_FIXED_DATA_SWAP)>;
++				op-sink-microwatt = <10000000>;
++			};
++
++			caps-1 {
++				source-pdos = <PDO_FIXED(5000, 3000, PDO_FIXED_DUAL_ROLE |
++						 PDO_FIXED_USB_COMM | PDO_FIXED_DATA_SWAP)>;
++				sink-pdos = <PDO_FIXED(5000, 3000, PDO_FIXED_DUAL_ROLE |
++						       PDO_FIXED_USB_COMM | PDO_FIXED_DATA_SWAP)
++					     PDO_FIXED(9000, 2000, 0)>;
++				op-sink-microwatt = <10000000>;
++			};
++
++			caps-2 {
++				source-pdos = <PDO_FIXED(5000, 3000, PDO_FIXED_DUAL_ROLE |
++						 PDO_FIXED_USB_COMM | PDO_FIXED_DATA_SWAP)>;
++				sink-pdos = <PDO_FIXED(5000, 1500, PDO_FIXED_DUAL_ROLE |
++						       PDO_FIXED_USB_COMM | PDO_FIXED_DATA_SWAP)>;
++				op-sink-microwatt = <7500000>;
++			};
++		};
++	};
++};
++
++/*
+  * Battery profile for the fuel gauge.
+  *
+  * sweet ships a 5020 mAh cell from one of two vendors (NVT or Sunwoda; the
+-- 
+2.51.0
+

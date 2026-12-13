@@ -1,0 +1,455 @@
+From: =?UTF-8?q?Eduardo=20Garc=C3=ADa-M=C3=A1dico=20Portabella?= <woodyst@gmail.com>
+Date: Fri, 17 Jul 2026 23:52:45 +0200
+Subject: [PATCH] ASoC: qdsp6: q6voice: make CS/VoLTE calls pair and carry
+ audio on SM7150
+
+The msm8916-era driver brings a call up on SM7150's ADSP with every APR
+command acknowledged and the call completely silent in both directions.
+These are the fixes that made call audio work on the Xiaomi POCO X3 NFC
+(surya, SM7150, same ADSP family and the same voicemmode1 call path as
+sweet's stock mixer_paths_overlay_static.xml):
+
+- Pair the passive sessions by the right name. CVD joins the AP's
+  passive MVM/CVS with the modem's own session by name. msm8916 used the
+  legacy "default modem voice"; modern targets use the voicemmode1 VSID
+  in hex, "11C05000". A wrong name is accepted silently and never bridges
+  the vocoder. The name is now the writable q6voice_common.session_name
+  parameter, default "11C05000".
+- Create the passive CVS (Core Voice Stream) session next to the MVM,
+  with the same name, and unmute its Tx side before starting voice, as
+  downstream does. Send a best-effort CVP Rx volume step
+  (q6voice.rx_volume_step; expected to be rejected without ACDB
+  calibration, which is only logged at debug level).
+- Default the vocproc Tx topology to NONE (passthrough): the stock echo
+  canceller without its ACDB calibration outputs silence. Tx and Rx
+  topologies are the writable q6cvp.tx_topology/rx_topology parameters.
+- Offer TX_CODEC_DMA_TX_0..3 as call uplink sources ("CS-Voice Capture
+  Mixer TX_CODEC_DMA_TX_n"): the WCD9375 microphones reach the ADSP
+  through the LPASS TX macro, not an MI2S port. Stock sweet uses
+  TX_CDC_DMA_TX_3 for voicemmode1.
+- Log the MVM session name, the vocproc topologies and the resolved AFE
+  port ids at call setup.
+
+Ported from woodyst/surya-pmos (https://github.com/woodyst/surya-pmos,
+HEAD d7eadb03), squashing kernel/0052, 0053, 0054, 0056, 0057 and 0058,
+all by Eduardo García-Mádico Portabella, dated 2026-07-17. The originals
+carry no Signed-off-by. The code is unchanged; the surya-specific
+wording in the comments is kept as written. On surya the originals
+report: downlink audible "the moment the name matched" (0056) and the
+mic reaching the far end with the Tx topology at NONE (0057), both on
+real VoLTE calls.
+
+Verification (sweet series): applies after 0033 (offsets only) and
+builds with clang 23 at W=1 with no warnings. Unverified on sweet
+hardware: no call has been placed on this unit.
+
+[parsa: squashed the six surya-pmos patches above for the sweet series]
+Signed-off-by: Parsa Jafari <parsajfri42@gmail.com>
+---
+ sound/soc/qcom/qdsp6/q6cvp.c          |   73 +++++++++++++++++++++++++++++++--
+ sound/soc/qcom/qdsp6/q6cvp.h          |    1 
+ sound/soc/qcom/qdsp6/q6cvs.c          |   71 ++++++++++++++++++++++++++++++++
+ sound/soc/qcom/qdsp6/q6cvs.h          |    3 +
+ sound/soc/qcom/qdsp6/q6mvm.c          |    4 +-
+ sound/soc/qcom/qdsp6/q6voice.c        |   47 +++++++++++++++++++++
+ sound/soc/qcom/qdsp6/q6voice-common.c |   24 +++++++++++
+ sound/soc/qcom/qdsp6/q6voice-common.h |    7 +++
+ sound/soc/qcom/qdsp6/q6voice-dai.c    |   16 +++++++
+ 9 files changed, 241 insertions(+), 5 deletions(-)
+
+diff --git a/sound/soc/qcom/qdsp6/q6cvp.c b/sound/soc/qcom/qdsp6/q6cvp.c
+--- a/sound/soc/qcom/qdsp6/q6cvp.c
++++ b/sound/soc/qcom/qdsp6/q6cvp.c
+@@ -30,6 +30,20 @@
+ 
+ #define VSS_IVOCPROC_CMD_CREATE_FULL_CONTROL_SESSION_V2	0x000112BF
+ 
++#define VSS_IVOLUME_CMD_SET_STEP		0x000112C2
++#define VSS_IVOLUME_DIRECTION_RX		1
++
++struct vss_ivolume_cmd_set_step_t {
++	u16 direction;
++	u32 value;
++	u16 ramp_duration_ms;
++} __packed;
++
++struct cvp_set_rx_volume_step_cmd {
++	struct apr_hdr hdr;
++	struct vss_ivolume_cmd_set_step_t vol_step;
++} __packed;
++
+ struct vss_ivocproc_cmd_create_full_control_session_v2_cmd {
+ 	struct apr_hdr hdr;
+ 
+@@ -91,6 +105,29 @@
+ 	char name[20];
+ } __packed;
+ 
++/*
++ * Vocproc topologies, runtime-tunable for A/B testing between calls
++ * (/sys/module/q6cvp/parameters/{tx,rx}_topology, read at session create,
++ * i.e. at call setup).
++ *
++ * Tx defaults to VSS_IVOCPROC_TOPOLOGY_ID_NONE (passthrough), NOT the
++ * vendor's TX_SM_ECNS: the echo-canceller running WITHOUT its ACDB
++ * calibration outputs pure silence, while the sidetone (tapped before Tx
++ * processing) stays audible locally - a perfectly ACKed call whose uplink
++ * is dead. Verified on a real call: with ECNS the far end hears nothing,
++ * with NONE the mic reaches it fine. The earlier "topology makes no
++ * difference" conclusion predated the CVD session-name fix, when every
++ * call was silent for that unrelated reason - it was invalid. Switch Tx
++ * back to 0x10F71 only once real vocproc calibration loading works.
++ */
++static uint tx_topology = VSS_IVOCPROC_TOPOLOGY_ID_NONE;
++module_param(tx_topology, uint, 0644);
++MODULE_PARM_DESC(tx_topology, "Vocproc Tx topology ID (0x10F70=none/passthrough)");
++
++static uint rx_topology = VSS_IVOCPROC_TOPOLOGY_ID_RX_DEFAULT;
++module_param(rx_topology, uint, 0644);
++MODULE_PARM_DESC(rx_topology, "Vocproc Rx topology ID (0x10F70=none/passthrough)");
++
+ struct q6voice_session *q6cvp_session_create(enum q6voice_path_type path,
+ 					     u16 tx_port, u16 rx_port)
+ {
+@@ -99,9 +136,8 @@
+ 	cmd.hdr.pkt_size = sizeof(cmd);
+ 	cmd.hdr.opcode = VSS_IVOCPROC_CMD_CREATE_FULL_CONTROL_SESSION_V2;
+ 
+-	/* TODO: Implement calibration */
+-	cmd.tx_topology_id = VSS_IVOCPROC_TOPOLOGY_ID_TX_SM_ECNS;
+-	cmd.rx_topology_id = VSS_IVOCPROC_TOPOLOGY_ID_RX_DEFAULT;
++	cmd.tx_topology_id = tx_topology;
++	cmd.rx_topology_id = rx_topology;
+ 
+ 	cmd.direction = VSS_IVOCPROC_DIRECTION_RX_TX;
+ 	cmd.tx_port_id = tx_port;
+@@ -110,7 +146,15 @@
+ 	cmd.vocproc_mode = VSS_IVOCPROC_VOCPROC_MODE_EC_INT_MIXING;
+ 	cmd.ec_ref_port_id = VSS_IVOCPROC_PORT_ID_NONE;
+ 
+-	return q6voice_session_create(Q6VOICE_SERVICE_CVP, path, &cmd.hdr);
++	{
++		struct q6voice_session *s;
++
++		s = q6voice_session_create(Q6VOICE_SERVICE_CVP, path, &cmd.hdr);
++		if (!IS_ERR(s))
++			dev_info(s->dev, "vocproc topologies tx=0x%x rx=0x%x\n",
++				 tx_topology, rx_topology);
++		return s;
++	}
+ }
+ EXPORT_SYMBOL_GPL(q6cvp_session_create);
+ 
+@@ -125,6 +169,27 @@
+ }
+ EXPORT_SYMBOL_GPL(q6cvp_enable);
+ 
++/*
++ * Without calibration data loaded the DSP has no volume table to resolve a
++ * step against, so there is no way to know from the source alone what step
++ * value lands on an audible level. Sweepable via a module param instead of
++ * guessing.
++ */
++int q6cvp_set_rx_volume(struct q6voice_session *cvp, u32 step)
++{
++	struct cvp_set_rx_volume_step_cmd cmd;
++
++	cmd.hdr.pkt_size = sizeof(cmd);
++	cmd.hdr.opcode = VSS_IVOLUME_CMD_SET_STEP;
++
++	cmd.vol_step.direction = VSS_IVOLUME_DIRECTION_RX;
++	cmd.vol_step.value = step;
++	cmd.vol_step.ramp_duration_ms = 20;
++
++	return q6voice_common_send(cvp, &cmd.hdr);
++}
++EXPORT_SYMBOL_GPL(q6cvp_set_rx_volume);
++
+ static int q6cvp_probe(struct apr_device *adev)
+ {
+ 	return q6voice_common_probe(adev, Q6VOICE_SERVICE_CVP);
+diff --git a/sound/soc/qcom/qdsp6/q6cvp.h b/sound/soc/qcom/qdsp6/q6cvp.h
+--- a/sound/soc/qcom/qdsp6/q6cvp.h
++++ b/sound/soc/qcom/qdsp6/q6cvp.h
+@@ -9,5 +9,6 @@
+ struct q6voice_session *q6cvp_session_create(enum q6voice_path_type path,
+ 					     u16 tx_port, u16 rx_port);
+ int q6cvp_enable(struct q6voice_session *cvp, bool enable);
++int q6cvp_set_rx_volume(struct q6voice_session *cvp, u32 step);
+ 
+ #endif /*_Q6_CVP_H */
+diff --git a/sound/soc/qcom/qdsp6/q6cvs.c b/sound/soc/qcom/qdsp6/q6cvs.c
+--- a/sound/soc/qcom/qdsp6/q6cvs.c
++++ b/sound/soc/qcom/qdsp6/q6cvs.c
+@@ -8,6 +8,77 @@
+ #include "q6cvs.h"
+ #include "q6voice-common.h"
+ 
++#define VSS_ISTREAM_CMD_CREATE_PASSIVE_CONTROL_SESSION	0x00011140
++
++struct vss_istream_cmd_create_passive_control_session_cmd {
++	struct apr_hdr hdr;
++
++	/* A variable-sized stream name. */
++	char name[20];
++} __packed;
++
++static inline const char *q6cvs_session_name(enum q6voice_path_type path)
++{
++	switch (path) {
++	case Q6VOICE_PATH_VOICE:
++		return q6voice_get_session_name();
++	default:
++		return NULL;
++	}
++}
++
++/*
++ * The stream carries the vocoder: without it the MVM session runs and the
++ * vocproc wires up the ports, but nothing bridges the modem, so the call is
++ * silent.
++ */
++struct q6voice_session *q6cvs_session_create(enum q6voice_path_type path)
++{
++	struct vss_istream_cmd_create_passive_control_session_cmd cmd;
++	const char *session_name;
++
++	memset(&cmd, 0, sizeof(cmd));
++	cmd.hdr.pkt_size = sizeof(cmd);
++	cmd.hdr.opcode = VSS_ISTREAM_CMD_CREATE_PASSIVE_CONTROL_SESSION;
++
++	session_name = q6cvs_session_name(path);
++	if (session_name)
++		strscpy(cmd.name, session_name, sizeof(cmd.name));
++
++	return q6voice_session_create(Q6VOICE_SERVICE_CVS, path, &cmd.hdr);
++}
++EXPORT_SYMBOL_GPL(q6cvs_session_create);
++
++#define VSS_IVOLUME_CMD_MUTE_V2		0x0001138B
++#define VSS_IVOLUME_DIRECTION_TX	0
++#define VSS_IVOLUME_DIRECTION_RX	1
++
++struct vss_ivolume_cmd_mute_v2_t {
++	u16 direction;
++	u16 mute_flag;
++	u16 ramp_duration_ms;
++} __packed;
++
++struct cvs_set_mute_cmd {
++	struct apr_hdr hdr;
++	struct vss_ivolume_cmd_mute_v2_t mute;
++} __packed;
++
++int q6cvs_mute(struct q6voice_session *cvs, u16 direction, bool mute)
++{
++	struct cvs_set_mute_cmd cmd;
++
++	cmd.hdr.pkt_size = sizeof(cmd);
++	cmd.hdr.opcode = VSS_IVOLUME_CMD_MUTE_V2;
++
++	cmd.mute.direction = direction;
++	cmd.mute.mute_flag = mute;
++	cmd.mute.ramp_duration_ms = 0;
++
++	return q6voice_common_send(cvs, &cmd.hdr);
++}
++EXPORT_SYMBOL_GPL(q6cvs_mute);
++
+ static int q6cvs_probe(struct apr_device *adev)
+ {
+ 	return q6voice_common_probe(adev, Q6VOICE_SERVICE_CVS);
+diff --git a/sound/soc/qcom/qdsp6/q6cvs.h b/sound/soc/qcom/qdsp6/q6cvs.h
+--- a/sound/soc/qcom/qdsp6/q6cvs.h
++++ b/sound/soc/qcom/qdsp6/q6cvs.h
+@@ -6,4 +6,7 @@
+ 
+ struct q6voice_session;
+ 
++struct q6voice_session *q6cvs_session_create(enum q6voice_path_type path);
++int q6cvs_mute(struct q6voice_session *cvs, u16 direction, bool mute);
++
+ #endif /*_Q6_CVS_H */
+diff --git a/sound/soc/qcom/qdsp6/q6mvm.c b/sound/soc/qcom/qdsp6/q6mvm.c
+--- a/sound/soc/qcom/qdsp6/q6mvm.c
++++ b/sound/soc/qcom/qdsp6/q6mvm.c
+@@ -50,7 +50,7 @@
+ {
+ 	switch (path) {
+ 	case Q6VOICE_PATH_VOICE:
+-		return "default modem voice";
++		return q6voice_get_session_name();
+ 	default:
+ 		return NULL;
+ 	}
+@@ -86,6 +86,8 @@
+ 	if (IS_ERR(mvm))
+ 		return mvm;
+ 
++	dev_info(mvm->dev, "MVM passive session \"%s\"\n", cmd.name);
++
+ 	ret = q6mvm_set_dual_control(mvm);
+ 	if (ret) {
+ 		dev_err(mvm->dev, "failed to set dual control: %d\n", ret);
+diff --git a/sound/soc/qcom/qdsp6/q6voice.c b/sound/soc/qcom/qdsp6/q6voice.c
+--- a/sound/soc/qcom/qdsp6/q6voice.c
++++ b/sound/soc/qcom/qdsp6/q6voice.c
+@@ -4,6 +4,7 @@
+ 
+ #include <linux/device.h>
+ #include <linux/module.h>
++#include <linux/moduleparam.h>
+ #include <linux/mutex.h>
+ #include <linux/slab.h>
+ #include <linux/spinlock.h>
+@@ -13,6 +14,16 @@
+ #include "q6mvm.h"
+ #include "q6voice-common.h"
+ 
++/*
++ * The RX volume step is looked up in an ACDB calibration table that nothing
++ * in this driver loads, so there is no way to know from source alone which
++ * value (if any) an uncalibrated profile accepts. Expose it as a module
++ * parameter rather than guessing a constant.
++ */
++static int rx_volume_step = 4;
++module_param(rx_volume_step, int, 0644);
++MODULE_PARM_DESC(rx_volume_step, "CVP RX volume step for voice calls");
++
+ struct q6voice_path_runtime {
+ 	struct q6voice_session *sessions[Q6VOICE_SERVICE_COUNT];
+ 	unsigned int started;
+@@ -49,8 +60,27 @@
+ 		p->runtime->sessions[Q6VOICE_SERVICE_MVM] = mvm;
+ 	}
+ 
++	/*
++	 * The downstream driver creates a matching passive CVS session (same
++	 * name as the MVM) for CS calls too, but never attaches it with
++	 * ATTACH_STREAM: that command only appears on its VoIP path. For a CS
++	 * call the DSP must be pairing the AP's passive MVM/CVS with the
++	 * modem's own full-control session by session name, not by an
++	 * explicit attach from here.
++	 */
++	if (!p->runtime->sessions[Q6VOICE_SERVICE_CVS]) {
++		struct q6voice_session *cvs = q6cvs_session_create(p->type);
++
++		if (IS_ERR(cvs))
++			return PTR_ERR(cvs);
++		p->runtime->sessions[Q6VOICE_SERVICE_CVS] = cvs;
++	}
++
+ 	cvp = p->runtime->sessions[Q6VOICE_SERVICE_CVP];
+ 	if (!cvp) {
++		dev_info(dev, "creating cvp: tx_port=%d (afe %d) rx_port=%d (afe %d)\n",
++			 p->tx_port, q6afe_get_port_id(p->tx_port),
++			 p->rx_port, q6afe_get_port_id(p->rx_port));
+ 		cvp = q6cvp_session_create(p->type,
+ 					   q6afe_get_port_id(p->tx_port),
+ 					   q6afe_get_port_id(p->rx_port));
+@@ -71,6 +101,23 @@
+ 		goto attach_err;
+ 	}
+ 
++	/*
++	 * Mirrors the downstream's voice_send_vol_step_cmd() /
++	 * voice_send_stream_mute_cmd() between vocproc attach and MVM start.
++	 * Both are best-effort like downstream: it logs and carries on if
++	 * either fails, it does not abort the call. The volume step needs an
++	 * ACDB calibration table to resolve against, which nothing here
++	 * loads, so on an uncalibrated profile it is expected to fail; the
++	 * unmute does not depend on calibration and is expected to succeed.
++	 */
++	ret = q6cvp_set_rx_volume(cvp, rx_volume_step);
++	if (ret)
++		dev_dbg(dev, "rx volume step %d not applied: %d\n", rx_volume_step, ret);
++
++	ret = q6cvs_mute(p->runtime->sessions[Q6VOICE_SERVICE_CVS], 0 /* TX */, false);
++	if (ret)
++		dev_dbg(dev, "tx unmute not applied: %d\n", ret);
++
+ 	ret = q6mvm_start(mvm, true);
+ 	if (ret) {
+ 		dev_err(dev, "failed to start voice: %d\n", ret);
+diff --git a/sound/soc/qcom/qdsp6/q6voice-common.c b/sound/soc/qcom/qdsp6/q6voice-common.c
+--- a/sound/soc/qcom/qdsp6/q6voice-common.c
++++ b/sound/soc/qcom/qdsp6/q6voice-common.c
+@@ -24,6 +24,30 @@
+ static DEFINE_SPINLOCK(q6voice_services_lock);
+ static struct q6voice_service *q6voice_services[Q6VOICE_SERVICE_COUNT] = {0};
+ 
++/*
++ * CVD pairs the AP's passive MVM/CVS sessions with the modem's own session
++ * BY NAME, so this has to match whatever the modem-side stack uses for the
++ * call type in flight. "default modem voice" is the legacy CS name (msm8916
++ * era); surya's vendor audio HAL only ever uses the voicemmode1/2 usecases,
++ * whose downstream session name is the VSID in hex: "11C05000"
++ * (VOICEMMODE1_VSID_STR). A mismatched name is accepted without any error -
++ * the DSP just hosts an orphaned session that never bridges the modem's
++ * vocoder, i.e. a perfectly ACKed but completely silent call. Writable so
++ * different names can be tried between calls without reloading:
++ * /sys/module/q6voice_common/parameters/session_name
++ */
++static char q6voice_session_name[20] = "11C05000";
++module_param_string(session_name, q6voice_session_name,
++		    sizeof(q6voice_session_name), 0644);
++MODULE_PARM_DESC(session_name,
++		 "CVD session name used to pair with the modem's voice session");
++
++const char *q6voice_get_session_name(void)
++{
++	return q6voice_session_name;
++}
++EXPORT_SYMBOL_GPL(q6voice_get_session_name);
++
+ int q6voice_common_probe(struct apr_device *adev, enum q6voice_service_type type)
+ {
+ 	struct device *dev = &adev->dev;
+diff --git a/sound/soc/qcom/qdsp6/q6voice-common.h b/sound/soc/qcom/qdsp6/q6voice-common.h
+--- a/sound/soc/qcom/qdsp6/q6voice-common.h
++++ b/sound/soc/qcom/qdsp6/q6voice-common.h
+@@ -41,4 +41,11 @@
+ 					       struct apr_hdr *hdr);
+ void q6voice_session_release(struct q6voice_session *s);
+ 
++/*
++ * Name used for the passive MVM/CVS sessions - CVD pairs them with the
++ * modem's session by this name. Runtime-writable module parameter of
++ * q6voice_common (see the definition for the full story).
++ */
++const char *q6voice_get_session_name(void);
++
+ #endif /*_Q6_VOICE_COMMON_H */
+diff --git a/sound/soc/qcom/qdsp6/q6voice-dai.c b/sound/soc/qcom/qdsp6/q6voice-dai.c
+--- a/sound/soc/qcom/qdsp6/q6voice-dai.c
++++ b/sound/soc/qcom/qdsp6/q6voice-dai.c
+@@ -121,6 +121,18 @@
+ 		       q6voice_get_mixer, q6voice_put_mixer),
+ 	SOC_SINGLE_EXT("QUIN_MI2S_TX", QUINARY_MI2S_TX, 1, 1, 0,
+ 		       q6voice_get_mixer, q6voice_put_mixer),
++	/*
++	 * Boards that hang their microphone off the LPASS codec rather than an
++	 * I2S port take the uplink from one of the TX codec DMA ports.
++	 */
++	SOC_SINGLE_EXT("TX_CODEC_DMA_TX_0", TX_CODEC_DMA_TX_0, 1, 1, 0,
++		       q6voice_get_mixer, q6voice_put_mixer),
++	SOC_SINGLE_EXT("TX_CODEC_DMA_TX_1", TX_CODEC_DMA_TX_1, 1, 1, 0,
++		       q6voice_get_mixer, q6voice_put_mixer),
++	SOC_SINGLE_EXT("TX_CODEC_DMA_TX_2", TX_CODEC_DMA_TX_2, 1, 1, 0,
++		       q6voice_get_mixer, q6voice_put_mixer),
++	SOC_SINGLE_EXT("TX_CODEC_DMA_TX_3", TX_CODEC_DMA_TX_3, 1, 1, 0,
++		       q6voice_get_mixer, q6voice_put_mixer),
+ };
+ 
+ static const struct snd_kcontrol_new primary_mi2s_rx_mixer_controls[] = {
+@@ -177,6 +189,10 @@
+ 	{ "CS-Voice Capture Mixer",	"TERT_MI2S_TX",	"TERT_MI2S_TX" },
+ 	{ "CS-Voice Capture Mixer",	"QUAT_MI2S_TX",	"QUAT_MI2S_TX" },
+ 	{ "CS-Voice Capture Mixer",	"QUIN_MI2S_TX",	"QUIN_MI2S_TX" },
++	{ "CS-Voice Capture Mixer",	"TX_CODEC_DMA_TX_0", "TX_CODEC_DMA_TX_0" },
++	{ "CS-Voice Capture Mixer",	"TX_CODEC_DMA_TX_1", "TX_CODEC_DMA_TX_1" },
++	{ "CS-Voice Capture Mixer",	"TX_CODEC_DMA_TX_2", "TX_CODEC_DMA_TX_2" },
++	{ "CS-Voice Capture Mixer",	"TX_CODEC_DMA_TX_3", "TX_CODEC_DMA_TX_3" },
+ 	{ "CS-VOICE_UL1",		NULL,		"CS-Voice Capture Mixer" },
+ 
+ 	{ "PRI_MI2S_RX Voice Mixer",	"CS-Voice",	"CS-VOICE_DL1" },

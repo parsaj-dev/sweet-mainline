@@ -1,0 +1,254 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Parsa Jafari <parsajfri42@gmail.com>
+Date: Sat, 26 Sep 2026 17:10:00 -0400
+Subject: [PATCH] arm64: dts: qcom: sm7150: add the LPASS macros and SoundWire
+ controllers
+
+SM7150 has the same LPASS digital codec as sm6150 downstream ("bolero":
+RX, TX, VA and WSA macros) with two SoundWire masters that carry a
+WCD937x analogue codec. sm7150.dtsi already has lpass_tlmm with the SWR
+pin states, but none of the macro or bus nodes, so no board can use its
+headset jack or analogue mics.
+
+Add, all disabled by default:
+ - lpass_tx_macro @62ec0000 and swr2 (TX) @62ed0000
+ - lpass_rx_macro @62ee0000 and swr1 (RX) @62ef0000
+ - lpass_va_macro @62f20000 (fsgen clock provider for TX/RX)
+
+Sources, all cross-checked against each other:
+ - addresses: downstream sm6150-audio-overlay.dtsi (tx-macro@62ec0000,
+   swrm-io-base 0x62ed0000; rx-macro@62ee0000, swrm-io-base 0x62ef0000;
+   va-macro@62f20000), identical in the stock sweet dtbo entry 19
+ - interrupts: downstream sdmmagpie-audio-overlay.dtsi overrides the
+   sm6150 values: TX SWR master SPI 296 + wake SPI 500 (PDC pin 20 with
+   qcom,pdc-ranges <0 480 94>), RX SWR master SPI 297
+ - RX port shape: identical to downstream rx_frame_params
+   (techpack/audio/soc/swrm_port_config.h)
+ - TX port shape: sm8250's values, which equal downstream's
+   tx_perf_frame_params_superset for ports 2, 3 and 5 (port 4 offset1
+   differs, DMIC only)
+ - compatibles: the sm8250 ones, which fix the codec version at 1.0
+   (bolero-class register layout) instead of probing it, and
+   qcom,soundwire-v1.5.1, as used on POCO X3 NFC (surya, same SoC),
+   where TX capture works on this layout
+
+Clocks, and the one knowing deviation from downstream:
+ - no LPASS_HW_DCODEC_VOTE: on sm7150 the ADSP does not answer that
+   vote and the request times out (-110), failing the macro probe
+   (reported by the surya port). On sweet r62 the clock exists in
+   q6afecc and is never enabled; HW_MACRO is held by lpass_tlmm today.
+ - RX macro on RX_CORE_MCLK/RX_CORE_NPL_MCLK: downstream rx_core_clk and
+   rx_npl_clk are LPASS clk ids 0x30e/0x30f.
+ - VA macro on TX_CORE_MCLK as on sm8250 (and on surya). Downstream's
+   va_core_clk is VA_CORE_MCLK (0x30b). If the VA macro misbehaves this
+   is the first thing to try.
+
+Also mux the WCD9375 reset pin (lpass_tlmm gpio6) as "gpio" with no
+forced level. Downstream selects func2 and drives reset with the pin
+state's output-high/low; mainline's wcd937x drives it through
+reset-gpios, and the old states (cdc_pdm_rx + output-high) fought that.
+Nothing referenced these two states before.
+
+Verification: sm7150-xiaomi-sweet, -tucana, -surya-tianma,
+-davinci-samsung, -toco and google-sunfish DTBs build at W=1 with no new
+warnings. dtbs_check flags the macro nodes for the missing "dcodec"
+clock, since the sm8250 binding requires it; an sm7150-specific
+compatible would be the upstream answer. NOT verified on hardware.
+---
+ arch/arm64/boot/dts/qcom/sm7150.dtsi | 168 ++++++++++++++++++++++++++++++++++-
+ 1 file changed, 164 insertions(+), 4 deletions(-)
+
+diff --git a/arch/arm64/boot/dts/qcom/sm7150.dtsi b/arch/arm64/boot/dts/qcom/sm7150.dtsi
+--- a/arch/arm64/boot/dts/qcom/sm7150.dtsi
++++ b/arch/arm64/boot/dts/qcom/sm7150.dtsi
+@@ -4755,19 +4755,22 @@
+ 				};
+ 			};
+ 
++			/*
++			 * The codec driver toggles this line through reset-gpios,
++			 * so mux it as a GPIO and leave the level to gpiolib.
++			 */
+ 			wcd9375_reset_active: wcd9375-reset-active-state {
+ 				pins = "gpio6";
+-				function = "cdc_pdm_rx";
++				function = "gpio";
+ 				drive-strength = <16>;
+-				output-high;
++				bias-disable;
+ 			};
+ 
+ 			wcd9375_reset_sleep: wcd9375-reset-sleep-state {
+ 				pins = "gpio6";
+-				function = "cdc_pdm_rx";
++				function = "gpio";
+ 				drive-strength = <16>;
+ 				bias-disable;
+-				output-low;
+ 			};
+ 
+ 			dmic01_active: dmic01-active-state {
+@@ -4837,6 +4840,163 @@
+ 				};
+ 			};
+ 		};
++
++		/*
++		 * LPASS digital codec ("bolero" downstream) and its two
++		 * SoundWire masters. Addresses and SoundWire interrupts are
++		 * from the downstream sdmmagpie/sm6150 audio overlays
++		 * (sm6150-audio-overlay.dtsi, sdmmagpie-audio-overlay.dtsi):
++		 * tx-macro@62ec0000 + tx_swr_master@62ed0000 (SPI 296, wake
++		 * SPI 500), rx-macro@62ee0000 + rx_swr_master@62ef0000 (SPI
++		 * 297), va-macro@62f20000. The WSA macro and its bus are left
++		 * out: no sm7150 board uses WSA881x speakers.
++		 *
++		 * Clocks: the HW_DCODEC vote is deliberately absent. On sm7150
++		 * the ADSP does not answer AFE_CMD_REMOTE_LPASS_CORE_HW_VOTE for
++		 * that block and the vote times out (-110), failing the macro
++		 * probe (seen on POCO X3 NFC / surya, same SoC). The HW_MACRO
++		 * vote works (lpass_tlmm already holds it). The VA macro runs
++		 * from TX_CORE_MCLK as on sm8250, which is what surya verified;
++		 * downstream feeds it VA_CORE_MCLK (0x30b) instead.
++		 */
++		lpass_tx_macro: codec@62ec0000 {
++			compatible = "qcom,sm8250-lpass-tx-macro";
++			reg = <0 0x62ec0000 0 0x1000>;
++
++			pinctrl-0 = <&tx_swr_active>;
++			pinctrl-names = "default";
++
++			clocks = <&q6afecc LPASS_CLK_ID_TX_CORE_MCLK LPASS_CLK_ATTRIBUTE_COUPLE_NO>,
++				 <&q6afecc LPASS_CLK_ID_TX_CORE_NPL_MCLK LPASS_CLK_ATTRIBUTE_COUPLE_NO>,
++				 <&q6afecc LPASS_HW_MACRO_VOTE LPASS_CLK_ATTRIBUTE_COUPLE_NO>,
++				 <&lpass_va_macro>;
++			clock-names = "mclk",
++				      "npl",
++				      "macro",
++				      "fsgen";
++
++			#clock-cells = <0>;
++			clock-output-names = "mclk";
++			#sound-dai-cells = <1>;
++
++			status = "disabled";
++		};
++
++		/* TX SoundWire: WCD937x TX slave (ADCs, DMICs, MBHC) */
++		swr2: soundwire@62ed0000 {
++			compatible = "qcom,soundwire-v1.5.1";
++			reg = <0 0x62ed0000 0 0x2000>;
++
++			/*
++			 * Wake: downstream SPI 500 = PDC pin 20 with
++			 * qcom,pdc-ranges <0 480 94>. Downstream does not arm it
++			 * (qcom,swr-wakeup-required = <0>); it is here because
++			 * the wcd937x TX slave is wake_capable.
++			 */
++			interrupts-extended = <&intc GIC_SPI 296 IRQ_TYPE_LEVEL_HIGH>,
++					      <&pdc 20 IRQ_TYPE_LEVEL_HIGH>;
++			interrupt-names = "core",
++					  "wakeup";
++
++			clocks = <&lpass_tx_macro>;
++			clock-names = "iface";
++			label = "TX";
++
++			/*
++			 * Port shape: sm8250's TX values, which match downstream's
++			 * tx_perf_frame_params_superset for ports 2/3/5 (port 4
++			 * offset1 is 2 here, 1 downstream; DMIC only).
++			 */
++			qcom,din-ports = <5>;
++			qcom,dout-ports = <0>;
++			qcom,ports-sinterval-low =	/bits/ 8 <0xff 0x01 0x01 0x03 0x03>;
++			qcom,ports-offset1 =		/bits/ 8 <0xff 0x01 0x00 0x02 0x00>;
++			qcom,ports-offset2 =		/bits/ 8 <0xff 0x00 0x00 0x00 0x00>;
++			qcom,ports-block-pack-mode =	/bits/ 8 <0xff 0xff 0xff 0xff 0xff>;
++			qcom,ports-hstart =		/bits/ 8 <0xff 0xff 0xff 0xff 0xff>;
++			qcom,ports-hstop =		/bits/ 8 <0xff 0xff 0xff 0xff 0xff>;
++			qcom,ports-word-length =	/bits/ 8 <0xff 0xff 0xff 0xff 0xff>;
++			qcom,ports-block-group-count =	/bits/ 8 <0xff 0xff 0xff 0xff 0xff>;
++			qcom,ports-lane-control =	/bits/ 8 <0xff 0x00 0x01 0x00 0x01>;
++
++			#sound-dai-cells = <1>;
++			#address-cells = <2>;
++			#size-cells = <0>;
++
++			status = "disabled";
++		};
++
++		lpass_rx_macro: codec@62ee0000 {
++			compatible = "qcom,sm8250-lpass-rx-macro";
++			reg = <0 0x62ee0000 0 0x1000>;
++
++			pinctrl-0 = <&rx_swr_active>;
++			pinctrl-names = "default";
++
++			/* Own core clocks, as downstream (rx_core_clk 0x30e, rx_npl_clk 0x30f) */
++			clocks = <&q6afecc LPASS_CLK_ID_RX_CORE_MCLK LPASS_CLK_ATTRIBUTE_COUPLE_NO>,
++				 <&q6afecc LPASS_CLK_ID_RX_CORE_NPL_MCLK LPASS_CLK_ATTRIBUTE_COUPLE_NO>,
++				 <&q6afecc LPASS_HW_MACRO_VOTE LPASS_CLK_ATTRIBUTE_COUPLE_NO>,
++				 <&lpass_va_macro>;
++			clock-names = "mclk",
++				      "npl",
++				      "macro",
++				      "fsgen";
++
++			#clock-cells = <0>;
++			clock-output-names = "mclk";
++			#sound-dai-cells = <1>;
++
++			status = "disabled";
++		};
++
++		/* RX SoundWire: WCD937x RX slave (HPH, CLSH, COMP, LO, DSD) */
++		swr1: soundwire@62ef0000 {
++			compatible = "qcom,soundwire-v1.5.1";
++			reg = <0 0x62ef0000 0 0x2000>;
++
++			interrupts = <GIC_SPI 297 IRQ_TYPE_LEVEL_HIGH>;
++			interrupt-names = "core";
++
++			clocks = <&lpass_rx_macro>;
++			clock-names = "iface";
++			label = "RX";
++
++			/* Identical to downstream's rx_frame_params (swrm_port_config.h) */
++			qcom,din-ports = <0>;
++			qcom,dout-ports = <5>;
++			qcom,ports-sinterval-low =	/bits/ 8 <0x03 0x1f 0x1f 0x07 0x00>;
++			qcom,ports-offset1 =		/bits/ 8 <0x00 0x00 0x0b 0x01 0x00>;
++			qcom,ports-offset2 =		/bits/ 8 <0x00 0x00 0x0b 0x00 0x00>;
++			qcom,ports-hstart =		/bits/ 8 <0xff 0x03 0xff 0xff 0xff>;
++			qcom,ports-hstop =		/bits/ 8 <0xff 0x06 0xff 0xff 0xff>;
++			qcom,ports-word-length =	/bits/ 8 <0x01 0x07 0x04 0xff 0xff>;
++			qcom,ports-block-pack-mode =	/bits/ 8 <0xff 0x00 0x01 0xff 0xff>;
++			qcom,ports-block-group-count =	/bits/ 8 <0xff 0xff 0xff 0xff 0x00>;
++			qcom,ports-lane-control =	/bits/ 8 <0x01 0x00 0x00 0x00 0x00>;
++
++			#sound-dai-cells = <1>;
++			#address-cells = <2>;
++			#size-cells = <0>;
++
++			status = "disabled";
++		};
++
++		lpass_va_macro: codec@62f20000 {
++			compatible = "qcom,sm8250-lpass-va-macro";
++			reg = <0 0x62f20000 0 0x1000>;
++
++			clocks = <&q6afecc LPASS_CLK_ID_TX_CORE_MCLK LPASS_CLK_ATTRIBUTE_COUPLE_NO>,
++				 <&q6afecc LPASS_HW_MACRO_VOTE LPASS_CLK_ATTRIBUTE_COUPLE_NO>;
++			clock-names = "mclk",
++				      "macro";
++
++			#clock-cells = <0>;
++			clock-output-names = "fsgen";
++			#sound-dai-cells = <1>;
++
++			status = "disabled";
++		};
+ 	};
+ 
+ 	thermal-zones {

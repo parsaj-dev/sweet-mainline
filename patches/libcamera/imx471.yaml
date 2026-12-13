@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: CC0-1.0
+%YAML 1.1
+---
+# sweet: 10-bit sensor, black level 64 (= 4096 at 16 bit). Without it the simple
+# IPA guesses from the darkest pixels and the result drifts green.
+version: 1
+algorithms:
+  - BlackLevel:
+      blackLevel: 4096
+  - Awb:
+  - Adjust:
+  - Agc:
+...

@@ -1,0 +1,311 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Parsa Jafari <parsajfri42@gmail.com>
+Date: Sat, 26 Sep 2026 17:02:00 -0600
+Subject: [PATCH] power: supply: qcom_smbx: accept 9 V USB PD input on SMB5
+
+The driver never configures the input voltage: whatever the bootloader
+left in the SMB5 input registers applies, and the input current limit is
+the larger of the BC1.2 (APSD) and Type-C/PD grants whatever the voltage.
+A 9 V PD contract needs three things settled.
+
+Allowed input voltage. USBIN_ADAPTER_ALLOW_CFG (0x360) read 0x07 on
+sweet (r62): "5 V, or 9-12 V". That leaves a hole between 5 and 9 V that
+VBUS crosses on every PD voltage change, and allows 12 V, which nothing
+here asks for. Downstream (smb5-lib.c) uses its override register to
+open a continuous window around each transition and the fixed voltage
+once PS_RDY arrives; TCPM tells the charger about a new voltage only after
+PS_RDY, so do the static equivalent: program 5V_TO_9V (0x8), a continuous
+5-9 V window. Input above 9 V is refused. USBIN_ADAPTER_ALLOW_OVERRIDE
+(0x344) stays 0 (read 0x00), so the CFG register is what applies.
+
+HVDCP stays off (USBIN_OPTIONS_1_CFG bit 2, read 0 on sweet). QC 2.0/3.0
+would move VBUS on its own; the driver doesn't handle it, and higher
+input voltages should come only from a contract TCPM negotiated. SMB2
+already clears the bit.
+
+Switching frequency. Downstream switches the buck to its "1050 kHz"
+setting (DCDC_FSW_SEL code 0x08) for 9 V input and uses a slower one only
+at 5 V. sweet already reads 0x08. Raise it to 0x08 at probe if a
+bootloader left a slower setting, and never lower it.
+
+Input current. A PD grant is the negotiated contract (or TCPM's standby
+current around a voltage change) and is binding in both directions: with
+a PD wall charger that BC1.2 also calls a DCP, max(APSD, PD) could draw
+more than the contract, e.g. 1.5 A against a 5 V / 1.5 A contract or
+during the standby step. With a PD source attached (TCPM usb_type PD*),
+the input limit is exactly the PD grant, with ICL_OVERRIDE_AFTER_APSD set
+so the hardware doesn't re-apply the APSD value. Rp-only sources keep
+max(APSD, Rp). The laptop case is unchanged: PD 5 V / 3 A gave 3 A
+before and still does.
+
+The driver logs "input limit N mA at M mV (PD)" when either changes.
+
+Everything else in the driver is voltage-agnostic: ICL is an input
+current, the USBIN voltage channel is divided by 16, AICL stays enabled.
+The continuous-mode AICL threshold (0x384) reads 0x00 (4.0 V), which is
+downstream's value for a 5-9 V window (minimum - 1 V). Float voltage and
+JEITA are untouched.
+
+Registers from sweet's downstream kernel (smb5-reg.h, smb5-lib.c
+smblib_set_adapter_allowance(), smblib_set_usb_pd_allowed_voltage(),
+qpnp-smb5.c chg_freq). PM6150 uses the PM8150B parameters there.
+
+Compile-checked (W=1).
+
+Seen on hw (sweet, 2026-09-26/27): 0x1360 reads 0x08 after probe. With
+the LN8000 input OVP raised (the ln8000 patch; this patch alone does not
+make 9 V hold), a 9000 mV x 2000 mA contract holds, USBIN 8.93-8.95 V,
+no detaches, also after unplug and replug.
+
+Not seen: the input current limit during a real charge at 9 V. The 9 V
+runs were done at 94-96 % or with charging inhibited, and in the
+inhibited run the driver logged "input limit 500 mA" at 9 V against a
+2 A contract; why is still open. With PPS active TCPM's CURRENT_MAX is
+the APDO ceiling, not the request; the sweet DT has no PPS sink PDO, so
+that path is not reached here.
+---
+ drivers/power/supply/qcom_smbx.c |  145 +++++++++++++++++++++++++++++++++++----
+ 1 file changed, 131 insertions(+), 14 deletions(-)
+
+--- a/drivers/power/supply/qcom_smbx.c
++++ b/drivers/power/supply/qcom_smbx.c
+@@ -126,6 +126,15 @@
+ #define FACTORY_MODE_DETECTION_EN_BIT			BIT(5)
+ #define VCONN_OC_CFG_BIT				BIT(1)
+ 
++/*
++ * Input voltages the charger accepts from the adapter (downstream smb5-reg.h).
++ * 5V_TO_9V is a continuous 5-9 V window: it covers the VBUS ramp of a USB PD
++ * 5 V <-> 9 V transition, and anything above 9 V is refused.
++ */
++#define USBIN_ADAPTER_ALLOW_CFG				0x360
++#define USBIN_ADAPTER_ALLOW_MASK			GENMASK(3, 0)
++#define USBIN_ADAPTER_ALLOW_5V_TO_9V			0x8
++
+ #define USBIN_OPTIONS_1_CFG				0x362
+ #define AUTO_SRC_DETECT_BIT				BIT(3)
+ #define HVDCP_EN_BIT					BIT(2)
+@@ -169,6 +178,15 @@
+ #define P_PATH_USE_USBIN_BIT				BIT(4)
+ #define P_PATH_VALID_INPUT_POWER_SOURCE_STS_BIT		BIT(0)
+ 
++/*
++ * SMB5 buck switching frequency (DCDC_FSW_SEL, downstream smb5-reg.h and
++ * smblib_set_chg_freq()): a smaller code is a higher frequency. Downstream
++ * runs 9 V input at its "1050 kHz" setting, code 0x08.
++ */
++#define SMB5_DCDC_FSW_SEL				0x150
++#define SMB5_DCDC_FSW_SEL_MASK				GENMASK(3, 0)
++#define SMB5_DCDC_FSW_9V				0x08
++
+ /* 0x5xx region is PM8150b only Type-C registers */
+ #define SMB5_TYPE_C_SRC_STATUS_REG			0x508
+ #define SMB5_DETECTED_SNK_TYPE_MASK			GENMASK(4, 0)
+@@ -280,6 +298,8 @@
+  * @icl_lock:		Serialises input current limit updates
+  * @apsd_icl_ua:	Input current limit for the BC1.2 (APSD) charger type
+  * @icl_override:	ICL_OVERRIDE_AFTER_APSD is set for a Type-C/PD limit
++ * @last_icl_ua:	Last input current limit reported in the log
++ * @last_mv:		Last Type-C/PD supply voltage reported in the log
+  */
+ struct smb_chip {
+ 	struct device *dev;
+@@ -303,6 +323,8 @@
+ 	struct mutex icl_lock;
+ 	unsigned int apsd_icl_ua;
+ 	bool icl_override;
++	unsigned int last_icl_ua;
++	unsigned int last_mv;
+ };
+ 
+ struct smb_match_data {
+@@ -580,16 +602,46 @@
+  * Input current the Type-C port has been granted: Rp 1.5/3.0 A or a PD
+  * contract, as reported by the TCPM power supply linked through the
+  * charger's power-supplies property. 0 if none (default USB Rp, no link).
++ *
++ * *pd is set when the port talks USB PD to a source. The grant is then the
++ * negotiated contract (at whatever voltage it is), or TCPM's standby current
++ * around a voltage change, and is a ceiling as well as a floor. *mv is the
++ * contract voltage, 0 if unknown.
+  */
+-static unsigned int smb_get_typec_current(struct power_supply *psy)
++static unsigned int smb_get_typec_current(struct power_supply *psy, bool *pd,
++					  unsigned int *mv)
+ {
+ 	union power_supply_propval val;
+ 
++	*pd = false;
++	*mv = 0;
++
+ 	if (power_supply_get_property_from_supplier(psy,
+ 						    POWER_SUPPLY_PROP_ONLINE,
+ 						    &val) || !val.intval)
+ 		return 0;
+ 
++	if (!power_supply_get_property_from_supplier(psy,
++						     POWER_SUPPLY_PROP_USB_TYPE,
++						     &val)) {
++		switch (val.intval) {
++		case POWER_SUPPLY_USB_TYPE_PD:
++		case POWER_SUPPLY_USB_TYPE_PD_DRP:
++		case POWER_SUPPLY_USB_TYPE_PD_PPS:
++		case POWER_SUPPLY_USB_TYPE_PD_SPR_AVS:
++		case POWER_SUPPLY_USB_TYPE_PD_PPS_SPR_AVS:
++			*pd = true;
++			break;
++		default:
++			break;
++		}
++	}
++
++	if (!power_supply_get_property_from_supplier(psy,
++						     POWER_SUPPLY_PROP_VOLTAGE_NOW,
++						     &val) && val.intval > 0)
++		*mv = val.intval / 1000;
++
+ 	if (power_supply_get_property_from_supplier(psy,
+ 						    POWER_SUPPLY_PROP_CURRENT_MAX,
+ 						    &val) || val.intval <= 0)
+@@ -599,17 +651,20 @@
+ }
+ 
+ /*
+- * Apply the larger of the APSD and Type-C input current limits. The
+- * hardware re-applies its own APSD limit (500 mA for SDP) unless
+- * ICL_OVERRIDE_AFTER_APSD is set, so set it only while the Type-C limit is
+- * the higher one (downstream SW_OVERRIDE_HC_MODE), and clear it again on
+- * unplug so the next plain USB host starts from the hardware default.
++ * Apply the larger of the APSD and Type-C input current limits, or exactly
++ * the PD grant when a PD source is attached: a PD contract (5 V or 9 V) or
++ * TCPM's standby current must not be exceeded just because BC1.2 detection
++ * also found a DCP. The hardware re-applies its own APSD limit (500 mA for
++ * SDP) unless ICL_OVERRIDE_AFTER_APSD is set, so set it only while the
++ * Type-C limit is in charge (downstream SW_OVERRIDE_HC_MODE), and clear it
++ * again on unplug so the next plain USB host starts from the hardware
++ * default.
+  */
+ static void smb_update_icl(struct smb_chip *chip, struct power_supply *psy)
+ {
+-	unsigned int typec_ua = 0, icl_ua;
++	unsigned int typec_ua = 0, typec_mv = 0, icl_ua;
+ 	int usb_online = 0;
+-	bool override;
++	bool override, pd = false;
+ 	int rc;
+ 
+ 	mutex_lock(&chip->icl_lock);
+@@ -622,8 +677,11 @@
+ 		icl_ua = SDP_CURRENT_UA;
+ 		override = false;
+ 	} else {
+-		typec_ua = smb_get_typec_current(psy);
+-		override = typec_ua > chip->apsd_icl_ua;
++		typec_ua = smb_get_typec_current(psy, &pd, &typec_mv);
++		if (pd && typec_ua)
++			override = true;
++		else
++			override = typec_ua > chip->apsd_icl_ua;
+ 		icl_ua = override ? typec_ua :
+ 			 (chip->apsd_icl_ua ?: SDP_CURRENT_UA);
+ 	}
+@@ -651,8 +709,16 @@
+ 		chip->icl_override = true;
+ 	}
+ 
+-	dev_dbg(chip->dev, "ICL %u uA (APSD %u uA, Type-C %u uA)\n", icl_ua,
+-		chip->apsd_icl_ua, typec_ua);
++	dev_dbg(chip->dev, "ICL %u uA (APSD %u uA, Type-C %u uA%s)\n", icl_ua,
++		chip->apsd_icl_ua, typec_ua, pd ? " PD" : "");
++	if (icl_ua != chip->last_icl_ua || typec_mv != chip->last_mv) {
++		if (typec_mv)
++			dev_info(chip->dev, "input limit %u mA at %u mV (%s)\n",
++				 icl_ua / 1000, typec_mv,
++				 pd ? "PD" : override ? "Type-C" : "BC1.2");
++		chip->last_icl_ua = icl_ua;
++		chip->last_mv = typec_mv;
++	}
+ 	goto out;
+ err:
+ 	dev_err(chip->dev, "Couldn't update input current limit: %d\n", rc);
+@@ -1006,10 +1072,22 @@
+ 	{ .addr = CHARGING_ENABLE_CMD,
+ 	  .mask = CHARGING_ENABLE_CMD_BIT,
+ 	  .val = CHARGING_ENABLE_CMD_BIT },
+-	/* Enable BC1P2 auto Src detect */
++	/*
++	 * Enable BC1P2 auto Src detect. Keep HVDCP (QC 2.0/3.0) off: it would
++	 * raise VBUS on its own, behind the driver's back. Higher input
++	 * voltages come only from a USB PD contract that TCPM negotiates.
++	 */
+ 	{ .addr = USBIN_OPTIONS_1_CFG,
+-	  .mask = AUTO_SRC_DETECT_BIT,
++	  .mask = AUTO_SRC_DETECT_BIT | HVDCP_EN_BIT,
+ 	  .val = AUTO_SRC_DETECT_BIT },
++	/*
++	 * Accept 5-9 V input as one continuous window, as downstream does
++	 * around a PD voltage change: fixed 5 V or 9 V contracts and the ramp
++	 * between them. Refuse anything higher.
++	 */
++	{ .addr = USBIN_ADAPTER_ALLOW_CFG,
++	  .mask = USBIN_ADAPTER_ALLOW_MASK,
++	  .val = USBIN_ADAPTER_ALLOW_5V_TO_9V },
+ 	/* Set the default SDP charger type to a 500ma USB 2.0 port */
+ 	{ .addr = USBIN_ICL_OPTIONS,
+ 	  .mask = USBIN_MODE_CHG_BIT,
+@@ -1238,6 +1316,40 @@
+ 	return 0;
+ }
+ 
++/*
++ * The buck must switch fast enough for 9 V input, downstream's 9 V setting
++ * (code 0x08) or faster. Never lower the frequency: a bootloader that left
++ * a faster setting keeps it.
++ */
++static int smb5_set_hv_switching_freq(struct smb_chip *chip)
++{
++	unsigned int fsw;
++	int rc;
++
++	if (chip->gen != SMB5)
++		return 0;
++
++	rc = regmap_read(chip->regmap, chip->base + SMB5_DCDC_FSW_SEL, &fsw);
++	if (rc < 0)
++		return dev_err_probe(chip->dev, rc,
++				     "Couldn't read switching frequency\n");
++
++	fsw &= SMB5_DCDC_FSW_SEL_MASK;
++	if (fsw <= SMB5_DCDC_FSW_9V)
++		return 0;
++
++	dev_dbg(chip->dev, "switching frequency code %#x -> %#x\n", fsw,
++		SMB5_DCDC_FSW_9V);
++
++	rc = regmap_update_bits(chip->regmap, chip->base + SMB5_DCDC_FSW_SEL,
++				SMB5_DCDC_FSW_SEL_MASK, SMB5_DCDC_FSW_9V);
++	if (rc < 0)
++		return dev_err_probe(chip->dev, rc,
++				     "Couldn't set switching frequency\n");
++
++	return 0;
++}
++
+ static int smb_init_hw(struct smb_chip *chip, const struct smb_init_register *init_seq, size_t len)
+ {
+ 	int rc, i;
+@@ -1328,6 +1440,11 @@
+ 	if (rc)
+ 		return rc;
+ 
++	/* Before the init sequence widens the allowed input to 9 V */
++	rc = smb5_set_hv_switching_freq(chip);
++	if (rc < 0)
++		return rc;
++
+ 	rc = smb_init_hw(chip, match_data->init_seq, match_data->init_seq_len);
+ 	if (rc < 0)
+ 		return rc;
+-- 
+2.51.0
+

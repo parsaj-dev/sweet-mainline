@@ -1,0 +1,96 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Parsa Jafari <parsajfri42@gmail.com>
+Date: Sat, 26 Sep 2026 17:05:00 -0400
+Subject: [PATCH] ASoC: codecs: wcd937x: sleeping reset GPIO, no swap without a
+ switch, bound the channel maps
+
+Three small fixes found while wiring the WCD9375 on sm7150-xiaomi-sweet:
+
+1. wcd937x_reset() uses gpiod_set_value(). On bolero-class SoCs the
+   reset line sits on the LPASS LPI pin controller, whose gpio_chip sets
+   can_sleep, so every probe trips the WARN in gpiod_set_value(). The
+   function only runs from probe, which may sleep; use the _cansleep
+   accessors.
+
+2. The MBHC swap_gnd_mic callback is installed unconditionally. With no
+   us-euro-gpios (sweet has no US/Euro switch: none in the stock DT) the
+   gpiod calls are no-ops but the callback still returns true, so on a
+   cross-connected plug the detection loop is told a swap happened that
+   did not. Only install the callback when the GPIO exists.
+
+3. wcd9370_probe() copies qcom,{tx,rx}-channel-mapping into a 15-byte
+   stack buffer and then writes one master_ch_mask per entry into
+   wcd937x_sdw_{tx,rx}_ch_info[], which have 11 and 8 entries. The
+   binding example and qcm6490-idp.dts give the TX map 12 entries, which
+   writes one element past the static TX table. Clamp the entry count to
+   the table size before reading, with a warning.
+
+Verification: compiles at W=1 (clang 23) with no warnings; modules built
+with vermagic 7.1.0-rc3-sm7150. NOT verified on hardware. Item 3 is
+reasoned from the code (11 enum entries in enum wcd937x_tx_sdw_channels
+vs a 12-entry DT property); the sweet DT in 0031 uses 11 entries, so it
+does not depend on this patch.
+---
+ sound/soc/codecs/wcd937x-sdw.c | 13 +++++++++++++
+ sound/soc/codecs/wcd937x.c     | 11 ++++++++---
+ 2 files changed, 21 insertions(+), 3 deletions(-)
+
+diff --git a/sound/soc/codecs/wcd937x.c b/sound/soc/codecs/wcd937x.c
+--- a/sound/soc/codecs/wcd937x.c
++++ b/sound/soc/codecs/wcd937x.c
+@@ -239,9 +239,9 @@
+ 
+ static void wcd937x_reset(struct wcd937x_priv *wcd937x)
+ {
+-	gpiod_set_value(wcd937x->reset_gpio, 1);
++	gpiod_set_value_cansleep(wcd937x->reset_gpio, 1);
+ 	usleep_range(20, 30);
+-	gpiod_set_value(wcd937x->reset_gpio, 0);
++	gpiod_set_value_cansleep(wcd937x->reset_gpio, 0);
+ 	usleep_range(20, 30);
+ }
+ 
+@@ -2929,7 +2929,12 @@
+ 				"us-euro swap Control GPIO not found\n");
+ 
+ 	cfg = &wcd937x->mbhc_cfg;
+-	cfg->swap_gnd_mic = wcd937x_swap_gnd_mic;
++	/*
++	 * Only offer the GND/MIC swap when there is a switch to flip. Without
++	 * one the callback would claim a swap that never happened.
++	 */
++	if (wcd937x->us_euro_gpio)
++		cfg->swap_gnd_mic = wcd937x_swap_gnd_mic;
+ 
+ 	ret = devm_regulator_bulk_get_enable(dev, ARRAY_SIZE(wcd937x_supplies),
+ 					     wcd937x_supplies);
+diff --git a/sound/soc/codecs/wcd937x-sdw.c b/sound/soc/codecs/wcd937x-sdw.c
+--- a/sound/soc/codecs/wcd937x-sdw.c
++++ b/sound/soc/codecs/wcd937x-sdw.c
+@@ -1004,6 +1004,13 @@
+ 		master_ch_mask_size = of_property_count_u8_elems(dev->of_node,
+ 								 "qcom,tx-channel-mapping");
+ 
++		/* One entry per channel in wcd937x_sdw_tx_ch_info[], no more */
++		if (master_ch_mask_size > (int)ARRAY_SIZE(wcd937x_sdw_tx_ch_info)) {
++			dev_warn(dev, "qcom,tx-channel-mapping: %d entries, using the first %d\n",
++				 master_ch_mask_size, (int)ARRAY_SIZE(wcd937x_sdw_tx_ch_info));
++			master_ch_mask_size = ARRAY_SIZE(wcd937x_sdw_tx_ch_info);
++		}
++
+ 		if (master_ch_mask_size)
+ 			ret = of_property_read_u8_array(dev->of_node, "qcom,tx-channel-mapping",
+ 							master_ch_mask, master_ch_mask_size);
+@@ -1011,6 +1018,12 @@
+ 		master_ch_mask_size = of_property_count_u8_elems(dev->of_node,
+ 								 "qcom,rx-channel-mapping");
+ 
++		if (master_ch_mask_size > (int)ARRAY_SIZE(wcd937x_sdw_rx_ch_info)) {
++			dev_warn(dev, "qcom,rx-channel-mapping: %d entries, using the first %d\n",
++				 master_ch_mask_size, (int)ARRAY_SIZE(wcd937x_sdw_rx_ch_info));
++			master_ch_mask_size = ARRAY_SIZE(wcd937x_sdw_rx_ch_info);
++		}
++
+ 		if (master_ch_mask_size)
+ 			ret = of_property_read_u8_array(dev->of_node, "qcom,rx-channel-mapping",
+ 							master_ch_mask, master_ch_mask_size);

@@ -1,0 +1,93 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Parsa Jafari <parsajfri42@gmail.com>
+Date: Sat, 26 Sep 2026 12:00:00 +0000
+Subject: [PATCH] arm64: dts: qcom: sm7150-xiaomi-sweet: set camera mounting
+ rotation
+
+Patch 0003 left rotation = <0> on all three sensor nodes as a placeholder.
+The front camera (IMX471) returns frames turned 90 degrees, and libcamera
+reports this property to applications as the Rotation to correct. Set it to
+270 on all three sensors with &label overrides. Existing lines are left
+alone.
+
+Derivation, from the stock ROM rather than a measurement:
+
+- The sweet dtbo (entry 19) gives qcom,cam-sensor sensor-position-roll =
+  90 for every rear sensor and 270 for the front sensor (cell 2, the IMX471
+  on CSIPHY1, reset gpio23). Downstream CamX passes roll to Android as
+  SENSOR_ORIENTATION, which is a clockwise correction. The DT/V4L2 rotation
+  is a counter-clockwise correction, so rotation = (360 - roll) % 360.
+  libcamera's Android layer does the same conversion.
+- The roll assumes the vendor readout direction. The vendor sensor-module
+  bins write IMX355 0x0101 = 0x00 and OV5675 0x3820 = 0x88, 0x3821 = 0x01
+  and 0x373d = 0x24. The mainline drivers write the same values with
+  hflip = vflip = 0. IMX471 is different: the vendor init writes
+  0x0101 = 0x03 (mirror + flip, i.e. 180 degrees) and the mainline driver
+  writes 0x00. Its frames are therefore turned 180 degrees from the
+  vendor's, and the clockwise correction becomes 270 + 180 = 90.
+
+  IMX471: (360 - 90) % 360 = 270
+  IMX355: (360 - 90) % 360 = 270
+  OV5675: (360 - 90) % 360 = 270
+
+Evidence status:
+- IMX471: consistent with the only real frame so far. In the r53 selfie the
+  top of the head is at the left edge of the raw 1928x1088 frame, which is
+  what 270 predicts if the phone was held upright in portrait.
+- IMX355 and OV5675: derived only. No lit rear photo exists yet.
+- The DTB builds, and dtc shows rotation = <0x10e> on all three nodes.
+  This is unverified on hardware.
+
+---
+ arch/arm64/boot/dts/qcom/sm7150-xiaomi-sweet.dts | 37 ++++++++++++++++++++++
+ 1 file changed, 37 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/qcom/sm7150-xiaomi-sweet.dts b/arch/arm64/boot/dts/qcom/sm7150-xiaomi-sweet.dts
+--- a/arch/arm64/boot/dts/qcom/sm7150-xiaomi-sweet.dts
++++ b/arch/arm64/boot/dts/qcom/sm7150-xiaomi-sweet.dts
+@@ -584,6 +584,43 @@
+ };
+ 
+ /*
++ * Camera mounting rotation (V4L2_CID_CAMERA_SENSOR_ROTATION, libcamera's
++ * Rotation property): the counter-clockwise correction that makes a captured
++ * frame upright on the portrait screen. Overrides the placeholder <0> above.
++ *
++ * Derived from the stock ROM, not measured:
++ *   - sweet dtbo (entry 19) qcom,cam-sensor sensor-position-roll: 90 for the
++ *     rear sensors, 270 for the front (IMX471). That is Android's
++ *     SENSOR_ORIENTATION, a CLOCKWISE correction; the V4L2/DT rotation is the
++ *     counter-clockwise one, rotation = (360 - roll) % 360.
++ *   - The vendor register settings pick the readout direction the roll refers
++ *     to. IMX355 (0x0101 = 0x00) and OV5675 (0x3820 = 0x88, 0x3821 = 0x01,
++ *     0x373d = 0x24) match what the mainline drivers write with hflip = vflip
++ *     = 0. IMX471 differs: the vendor init writes 0x0101 = 0x03 (mirror +
++ *     flip = 180 degrees) and the mainline driver writes 0x00, so its frames
++ *     are turned 180 degrees from the vendor's: roll 270 + 180 = 90 clockwise.
++ *
++ *   IMX471 front: (360 - 90) % 360 = 270
++ *   IMX355 rear:  (360 - 90) % 360 = 270
++ *   OV5675 rear:  (360 - 90) % 360 = 270
++ *
++ * The r53 selfie from the IMX471 has the top of the head at the left edge of
++ * the raw frame, which is what 270 predicts for a portrait-held phone.
++ * The rear values have not been checked against a real photo yet.
++ */
++&imx471 {
++	rotation = <270>;
++};
++
++&imx355 {
++	rotation = <270>;
++};
++
++&ov5675 {
++	rotation = <270>;
++};
++
++/*
+  * Charging: make the Type-C port dual-role with Try.SNK.
+  *
+  * sm7150-xiaomi-common.dtsi declares the connector power-role = "source" with
+-- 
+2.51.0

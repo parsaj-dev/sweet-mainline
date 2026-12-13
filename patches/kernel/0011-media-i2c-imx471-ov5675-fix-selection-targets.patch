@@ -1,0 +1,116 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Parsa Jafari <parsajfri42@gmail.com>
+Date: Sat, 26 Sep 2026 16:30:00 +0000
+Subject: [PATCH] media: i2c: imx471, ov5675: fix the selection targets
+ libcamera reads
+
+On r62, libcamera 0.7.2 logs for the front camera:
+
+  'imx471 13-0010': Unable to get rectangle 0 on pad 0/0: Invalid argument
+  Failed to retrieve the sensor crop rectangle
+
+imx471: the V4L2_SEL_TGT_CROP case copied the crop rectangle from the
+subdev state and then did "break", which falls out of the switch into
+"return -EINVAL". So CROP always failed. The state's crop rectangle is
+also never initialised anywhere in the driver. Report a per-mode crop
+instead, looked up from the pad format. The crop is the pixel array area
+that ends up in the output, which is what libcamera uses as the analogue
+crop and field of view. For the only mode, 1928x1088:
+
+  analogue window x 8..4647, y 408..3051, 2x2 binning -> 2320x1322,
+  digital crop 1928x1088 at (208,108)
+  -> 3856x2176 array pixels at (8 + 2*208, 408 + 2*108) = (424, 624),
+     plus the driver's pixel array offset (8, 8) -> (432, 632)
+
+Assumed, not checked against a datasheet: the x/y_addr registers count
+from the start of the driver's PIXEL_ARRAY rectangle, not from the
+native (0,0). If they count from native (0,0), the rectangle is 8 pixels
+too far down and right. Nothing on the sensor depends on this value.
+libcamera only uses it for metadata and field-of-view maths.
+
+ov5675: NATIVE_SIZE returned -EINVAL. Report the same 2624x2000 the
+driver already gives for CROP_BOUNDS.
+
+Neither change writes to the sensor. Compiled with clang W=1, no warnings,
+on top of the r54 series (0001-0010, 0012, 0013, 0015-0018).
+Unverified on hardware. Check with:
+  v4l2-ctl -d <imx471 subdev> --get-subdev-selection pad=0,target=crop
+  v4l2-ctl -d <ov5675 subdev> --get-subdev-selection pad=0,target=native_size
+and the libcamera warning should be gone.
+
+---
+ drivers/media/i2c/imx471.c | 30 ++++++++++++++++++++++++++++--
+ drivers/media/i2c/ov5675.c |  1 +
+ 2 files changed, 29 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/media/i2c/imx471.c b/drivers/media/i2c/imx471.c
+--- a/drivers/media/i2c/imx471.c
++++ b/drivers/media/i2c/imx471.c
+@@ -132,6 +132,9 @@
+ 	/* H-timing */
+ 	u32 llp;
+ 
++	/* Pixel array area feeding the output, after binning + digital crop */
++	struct v4l2_rect crop;
++
+ 	const struct cci_reg_sequence *default_mode_regs;
+ 	unsigned int default_mode_regs_length;
+ };
+@@ -284,6 +287,18 @@
+ 		.fll_def = 1308,
+ 		.fll_min = 1308,
+ 		.llp = 2328,
++		/*
++		 * Analogue window x 8..4647, y 408..3051 (4640x2644), 2x2
++		 * binned to 2320x1322, then a 1928x1088 digital crop at
++		 * (208,108): 3856x2176 array pixels at (8 + 2*208, 408 + 2*108),
++		 * shifted by the pixel array offset.
++		 */
++		.crop = {
++			.left = IMX471_PIXEL_ARRAY_LEFT + 8 + 2 * 208,
++			.top = IMX471_PIXEL_ARRAY_TOP + 408 + 2 * 108,
++			.width = 2 * 1928,
++			.height = 2 * 1088,
++		},
+ 		.default_mode_regs = mode_1928x1088_regs,
+ 		.default_mode_regs_length = ARRAY_SIZE(mode_1928x1088_regs),
+ 	},
+@@ -459,10 +474,23 @@
+ 				struct v4l2_subdev_state *sd_state,
+ 				struct v4l2_subdev_selection *sel)
+ {
++	const struct v4l2_mbus_framefmt *format;
++	const struct imx471_mode *mode;
++
+ 	switch (sel->target) {
+ 	case V4L2_SEL_TGT_CROP:
+-		sel->r = *v4l2_subdev_state_get_crop(sd_state, sel->pad);
+-		break;
++		/*
++		 * The crop rectangle in the subdev state is never initialised,
++		 * and the old code fell out of the switch to -EINVAL anyway.
++		 * Report the area of the mode matching the pad format.
++		 */
++		format = v4l2_subdev_state_get_format(sd_state, sel->pad);
++		mode = v4l2_find_nearest_size(imx471_modes,
++					      ARRAY_SIZE(imx471_modes),
++					      width, height,
++					      format->width, format->height);
++		sel->r = mode->crop;
++		return 0;
+ 
+ 	case V4L2_SEL_TGT_NATIVE_SIZE:
+ 		sel->r.top = 0;
+diff --git a/drivers/media/i2c/ov5675.c b/drivers/media/i2c/ov5675.c
+--- a/drivers/media/i2c/ov5675.c
++++ b/drivers/media/i2c/ov5675.c
+@@ -1082,6 +1082,7 @@
+ 		return -EINVAL;
+ 
+ 	switch (sel->target) {
++	case V4L2_SEL_TGT_NATIVE_SIZE:
+ 	case V4L2_SEL_TGT_CROP_BOUNDS:
+ 		sel->r.top = 0;
+ 		sel->r.left = 0;
+-- 
+2.51.0

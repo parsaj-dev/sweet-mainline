@@ -1,0 +1,44 @@
+From: Parsa Jafari <parsajfri42@gmail.com>
+Date: Sat, 26 Sep 2026 17:39:35 -0600
+Subject: [PATCH] power: supply: qcom_smbx: let SMB5 follow VBUS across the 5-9 V window (CONTINUOUS)
+
+Downstream sets USBIN_ADAPTER_ALLOW_OVERRIDE to CONTINUOUS for PD ranges and
+PPS so the input stage tracks VBUS inside ADAPTER_ALLOW_CFG (5-9 V here)
+instead of holding a DCP-class source to 5 V. Set it at init; HVDCP stays
+off, so only a PD contract raises VBUS.
+
+Seen on hw: 0x1344 reads 0x08 with this. It does not fix the 9 V
+transition on its own (that was the LN8000 input OVP, see the ln8000
+patch), but it is the downstream PD configuration and was in the kernel
+for every 9 V run that held.
+---
+--- a/drivers/power/supply/qcom_smbx.c
++++ b/drivers/power/supply/qcom_smbx.c
+@@ -147,6 +147,9 @@
+  * 5V_TO_9V is a continuous 5-9 V window: it covers the VBUS ramp of a USB PD
+  * 5 V <-> 9 V transition, and anything above 9 V is refused.
+  */
++#define USBIN_ADAPTER_ALLOW_OVERRIDE			0x344
++#define USBIN_ADAPTER_ALLOW_OVERRIDE_MASK		GENMASK(3, 0)
++#define USBIN_ADAPTER_ALLOW_CONTINUOUS			BIT(3)
+ #define USBIN_ADAPTER_ALLOW_CFG				0x360
+ #define USBIN_ADAPTER_ALLOW_MASK			GENMASK(3, 0)
+ #define USBIN_ADAPTER_ALLOW_5V_TO_9V			0x8
+@@ -1213,6 +1216,17 @@
+ 	{ .addr = USBIN_ADAPTER_ALLOW_CFG,
+ 	  .mask = USBIN_ADAPTER_ALLOW_MASK,
+ 	  .val = USBIN_ADAPTER_ALLOW_5V_TO_9V },
++	/*
++	 * Let the hardware follow VBUS anywhere inside that window, as the
++	 * downstream PD/PPS path does (USBIN_ADAPTER_ALLOW_OVERRIDE =
++	 * CONTINUOUS). Without it a DCP-class source is held to 5 V: at a
++	 * 9 V PD transition USBIN goes invalid, the Type-C block drops the
++	 * attach ~50 ms in and the source cuts VBUS. HVDCP stays off, so
++	 * nothing but a PD contract raises VBUS.
++	 */
++	{ .addr = USBIN_ADAPTER_ALLOW_OVERRIDE,
++	  .mask = USBIN_ADAPTER_ALLOW_OVERRIDE_MASK,
++	  .val = USBIN_ADAPTER_ALLOW_CONTINUOUS },
+ 	/* Set the default SDP charger type to a 500ma USB 2.0 port */
+ 	{ .addr = USBIN_ICL_OPTIONS,
+ 	  .mask = USBIN_MODE_CHG_BIT,

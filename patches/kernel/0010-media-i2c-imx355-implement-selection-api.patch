@@ -1,0 +1,159 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Parsa Jafari <parsajfri42@gmail.com>
+Date: Sat, 26 Sep 2026 12:00:00 +0000
+Subject: [PATCH] media: i2c: imx355: implement the selection API
+
+imx355 has no .get_selection. libcamera's CameraSensor then logs "The
+sensor kernel driver needs to be fixed" and falls back to defaults: the
+PixelArraySize is set to the largest mode, the active area to the whole
+array, and the analogue crop that the IPA (softISP here) receives is set
+to the active area. This is wrong for the cropped modes such as
+1920x1080, which reads a window from the middle of the array.
+
+Add get_selection:
+- NATIVE_SIZE, CROP_BOUNDS and CROP_DEFAULT return the 3280x2464 window at
+  (0,0), the largest readout the mode tables program (x_addr 0..0xccf,
+  y_addr 0..0x99f). The datasheet's physical array may be larger with
+  optical-black borders. That is not checked; the driver never reads
+  outside this window.
+- CROP returns the analogue crop of the active mode, or of the mode nearest
+  the TRY format. It is read back from the x/y_addr_start/end registers
+  (0x0344-0x034b) in that mode's register list, so it can never disagree
+  with what is written to the sensor. The binned modes report the full
+  array, as they should.
+
+This is read-only and does not change what is written to the sensor.
+Compiled against sm7150-mainline v7.1_rc3 with clang W=1 and no warnings.
+Unverified on hardware: 'v4l2-ctl -d <imx355 subdev> --get-subdev-selection
+pad=0,target=crop' and libcamera no longer warning are the check.
+
+---
+ drivers/media/i2c/imx355.c | 100 ++++++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 100 insertions(+)
+
+diff --git a/drivers/media/i2c/imx355.c b/drivers/media/i2c/imx355.c
+--- a/drivers/media/i2c/imx355.c
++++ b/drivers/media/i2c/imx355.c
+@@ -69,6 +69,19 @@
+ /* number of data lanes */
+ #define IMX355_DATA_LANES		4
+ 
++/*
++ * Pixel array: the largest readout window the mode tables program
++ * (x_addr 0..0xccf, y_addr 0..0x99f). Used for the selection API.
++ */
++#define IMX355_PIXEL_ARRAY_WIDTH	3280U
++#define IMX355_PIXEL_ARRAY_HEIGHT	2464U
++
++/* Analogue crop window registers */
++#define IMX355_REG_X_ADDR_START		0x0344
++#define IMX355_REG_Y_ADDR_START		0x0346
++#define IMX355_REG_X_ADDR_END		0x0348
++#define IMX355_REG_Y_ADDR_END		0x034a
++
+ struct imx355_reg {
+ 	u16 address;
+ 	u8 val;
+@@ -1303,6 +1316,92 @@
+ 	return 0;
+ }
+ 
++/*
++ * The analogue crop of a mode, read back from the x/y_addr_start/end values
++ * in its register list so it can never disagree with what is programmed.
++ */
++static void imx355_get_mode_crop(const struct imx355_mode *mode,
++				 struct v4l2_rect *r)
++{
++	u16 x_start = 0, y_start = 0;
++	u16 x_end = IMX355_PIXEL_ARRAY_WIDTH - 1;
++	u16 y_end = IMX355_PIXEL_ARRAY_HEIGHT - 1;
++	u32 i;
++
++	for (i = 0; i < mode->reg_list.num_of_regs; i++) {
++		const struct imx355_reg *reg = &mode->reg_list.regs[i];
++		u16 *field;
++		bool msb;
++
++		switch (reg->address & ~1) {
++		case IMX355_REG_X_ADDR_START:
++			field = &x_start;
++			break;
++		case IMX355_REG_Y_ADDR_START:
++			field = &y_start;
++			break;
++		case IMX355_REG_X_ADDR_END:
++			field = &x_end;
++			break;
++		case IMX355_REG_Y_ADDR_END:
++			field = &y_end;
++			break;
++		default:
++			continue;
++		}
++
++		msb = !(reg->address & 1);
++		if (msb)
++			*field = (*field & 0x00ff) | (reg->val << 8);
++		else
++			*field = (*field & 0xff00) | reg->val;
++	}
++
++	r->left = x_start;
++	r->top = y_start;
++	r->width = x_end - x_start + 1;
++	r->height = y_end - y_start + 1;
++}
++
++static int imx355_get_selection(struct v4l2_subdev *sd,
++				struct v4l2_subdev_state *sd_state,
++				struct v4l2_subdev_selection *sel)
++{
++	struct imx355 *imx355 = to_imx355(sd);
++	const struct imx355_mode *mode;
++	struct v4l2_mbus_framefmt *try_fmt;
++
++	switch (sel->target) {
++	case V4L2_SEL_TGT_CROP:
++		mutex_lock(&imx355->mutex);
++		if (sel->which == V4L2_SUBDEV_FORMAT_TRY) {
++			try_fmt = v4l2_subdev_state_get_format(sd_state,
++							       sel->pad);
++			mode = v4l2_find_nearest_size(supported_modes,
++						      ARRAY_SIZE(supported_modes),
++						      width, height,
++						      try_fmt->width,
++						      try_fmt->height);
++		} else {
++			mode = imx355->cur_mode;
++		}
++		imx355_get_mode_crop(mode, &sel->r);
++		mutex_unlock(&imx355->mutex);
++		return 0;
++
++	case V4L2_SEL_TGT_NATIVE_SIZE:
++	case V4L2_SEL_TGT_CROP_BOUNDS:
++	case V4L2_SEL_TGT_CROP_DEFAULT:
++		sel->r.left = 0;
++		sel->r.top = 0;
++		sel->r.width = IMX355_PIXEL_ARRAY_WIDTH;
++		sel->r.height = IMX355_PIXEL_ARRAY_HEIGHT;
++		return 0;
++	}
++
++	return -EINVAL;
++}
++
+ static void imx355_update_pad_format(struct imx355 *imx355,
+ 				     const struct imx355_mode *mode,
+ 				     struct v4l2_subdev_format *fmt)
+@@ -1515,6 +1614,7 @@
+ 	.get_fmt = imx355_get_pad_format,
+ 	.set_fmt = imx355_set_pad_format,
+ 	.enum_frame_size = imx355_enum_frame_size,
++	.get_selection = imx355_get_selection,
+ };
+ 
+ static const struct v4l2_subdev_ops imx355_subdev_ops = {
+-- 
+2.51.0

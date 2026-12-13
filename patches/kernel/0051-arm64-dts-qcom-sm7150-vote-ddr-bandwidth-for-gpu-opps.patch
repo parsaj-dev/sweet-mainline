@@ -1,0 +1,89 @@
+From: Parsa Jafari <parsajfri42@gmail.com>
+Date: Sat, 26 Sep 2026 18:04:43 -0600
+Subject: [PATCH] arm64: dts: qcom: sm7150: vote DDR bandwidth for the GPU OPPs
+
+The Adreno 618 OPP table has no opp-peak-kBps, so the GMU never votes DDR
+bandwidth for the GPU (seen on hw: no 5000000.gpu request anywhere in
+interconnect_summary) and GPU memory traffic runs at whatever DDR clock
+other clients happen to hold. Take the values from sc7180, the same Adreno
+618 on LPDDR4X; SM7150's extra speed-bin OPPs (700, 610 MHz) get the band
+above them.
+
+Context on hw (sweet, phosh, 1080x2400@120): the UI feels laggy; pinning
+the GPU floor at 565 MHz was noticeably smoother (owner), which points at
+throughput. Seen on hw with this DTB alone (no floor tweak): the GPU now
+appears as an interconnect consumer and the UI is "much smoother" (owner).
+---
+--- a/arch/arm64/boot/dts/qcom/sm7150.dtsi
++++ b/arch/arm64/boot/dts/qcom/sm7150.dtsi
+@@ -2874,60 +2874,70 @@
+ 
+ 				opp-825000000 {
+ 					opp-hz = /bits/ 64 <825000000>;
++					opp-peak-kBps = <8532000>;
+ 					opp-level = <RPMH_REGULATOR_LEVEL_TURBO_L1>;
+ 					opp-supported-hw = <0x11>;
+ 				};
+ 
+ 				opp-800000000 {
+ 					opp-hz = /bits/ 64 <800000000>;
++					opp-peak-kBps = <8532000>;
+ 					opp-level = <RPMH_REGULATOR_LEVEL_TURBO>;
+ 					opp-supported-hw = <0x19>;
+ 				};
+ 
+ 				opp-700000000 {
+ 					opp-hz = /bits/ 64 <700000000>;
++					opp-peak-kBps = <8532000>;
+ 					opp-level = <RPMH_REGULATOR_LEVEL_TURBO>;
+ 					opp-supported-hw = <0x04>;
+ 				};
+ 
+ 				opp-650000000 {
+ 					opp-hz = /bits/ 64 <650000000>;
++					opp-peak-kBps = <7216000>;
+ 					opp-level = <RPMH_REGULATOR_LEVEL_NOM_L1>;
+ 					opp-supported-hw = <0x1d>;
+ 				};
+ 
+ 				opp-610000000 {
+ 					opp-hz = /bits/ 64 <610000000>;
++					opp-peak-kBps = <7216000>;
+ 					opp-level = <RPMH_REGULATOR_LEVEL_NOM_L1>;
+ 					opp-supported-hw = <0x02>;
+ 				};
+ 
+ 				opp-565000000 {
+ 					opp-hz = /bits/ 64 <565000000>;
++					opp-peak-kBps = <5412000>;
+ 					opp-level = <RPMH_REGULATOR_LEVEL_NOM>;
+ 					opp-supported-hw = <0x1f>;
+ 				};
+ 
+ 				opp-430000000 {
+ 					opp-hz = /bits/ 64 <430000000>;
++					opp-peak-kBps = <5412000>;
+ 					opp-level = <RPMH_REGULATOR_LEVEL_SVS_L1>;
+ 					opp-supported-hw = <0x1f>;
+ 				};
+ 
+ 				opp-355000000 {
+ 					opp-hz = /bits/ 64 <355000000>;
++					opp-peak-kBps = <3072000>;
+ 					opp-level = <RPMH_REGULATOR_LEVEL_SVS>;
+ 					opp-supported-hw = <0x1f>;
+ 				};
+ 
+ 				opp-267000000 {
+ 					opp-hz = /bits/ 64 <267000000>;
++					opp-peak-kBps = <3072000>;
+ 					opp-level = <RPMH_REGULATOR_LEVEL_LOW_SVS>;
+ 					opp-supported-hw = <0x1f>;
+ 				};
+ 
+ 				opp-180000000 {
+ 					opp-hz = /bits/ 64 <180000000>;
++					opp-peak-kBps = <1804000>;
+ 					opp-level = <RPMH_REGULATOR_LEVEL_MIN_SVS>;
+ 					opp-supported-hw = <0x1f>;
+ 				};

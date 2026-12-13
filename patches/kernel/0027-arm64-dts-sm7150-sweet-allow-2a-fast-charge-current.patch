@@ -1,0 +1,69 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Parsa Jafari <parsajfri42@gmail.com>
+Date: Sat, 26 Sep 2026 17:04:00 -0600
+Subject: [PATCH] arm64: dts: qcom: sm7150-xiaomi-sweet: allow a 2.0 A fast
+ charge current
+
+At 1.5 A the battery takes ~6.6 W, which 5 V / 3 A (15 W) already covers
+with the system load and the buck's losses on top. A 9 V contract only
+charges faster if the battery may take more, so raise the battery's
+constant-charge-current-max from the common 1.5 A to 2.0 A (~8.8 W; with
+the system and losses that still fits 5 V / 3 A and leaves room at
+9 V / 2 A).
+
+2.0 A is within what Xiaomi's downstream kernel charges sweet at: the
+PM6150 main charger alone to 3 A (PM6150_MAX_FCC_UA), software JEITA
+2.46 A at 5-10 C and 48-60 C, 3.44 A at 10-15 C, 6 A at 15-48 C (with
+the bq2597x charge pump), 0.98 A at 0-5 C; step charging no lower than
+3.9 A. The temperature limits stay with the PMIC's hardware JEITA, which
+is enabled on this unit (see the qcom_smbx FCC patch): no charging below
+~0 C or above ~58 C, a 4.10 V float above ~45 C, and 975 mA in the cold
+soft zone (~0-15 C) from the qcom_smbx cold-compensation change. The die
+temperature regulation of the charger is enabled too (MISC_THERMREG_SRC
+0x1670 = 0x07). Float voltage is unchanged (4.40 V).
+
+Effects: the charger now starts at min(1.95 A, max) = 1.95 A instead of
+1.5 A. qcom_smbx uses the battery maximum as its DCP input limit, so a
+BC1.2 DCP gets 2.0 A (AICL backs off on a weaker adapter). Userspace can
+lower the charge current through constant_charge_current
+(scripts/power/charge-profile.sh).
+
+Depends on the qcom_smbx FCC patch: without its cold-zone limit this
+patch raises the current between ~0 and ~15 C too.
+
+Compile-checked (W=1). Seen on hw (sweet, 2026-09-27): the charge
+current knob goes to 2000 mA with this DTB. Not seen: a full charge at
+2.0 A from a low battery, or a plain BC1.2 DCP at the 2.0 A input limit.
+The JEITA temperatures are decoded from the threshold registers, not
+measured.
+---
+ arch/arm64/boot/dts/qcom/sm7150-xiaomi-sweet.dts |   15 +++++++++++++++
+ 1 file changed, 15 insertions(+)
+
+--- a/arch/arm64/boot/dts/qcom/sm7150-xiaomi-sweet.dts
++++ b/arch/arm64/boot/dts/qcom/sm7150-xiaomi-sweet.dts
+@@ -844,6 +844,21 @@
+ };
+ 
+ /*
++ * Fast charge current ceiling 2.0 A, for the 9 V / 2 A PD set. It stays
++ * within what downstream sweet charges at: the PM6150 main charger alone
++ * goes to 3 A (PM6150_MAX_FCC_UA), and its software JEITA allows 2.46 A or
++ * more from 5 to 60 C (6 A at 15-48 C with the charge pump) and 0.98 A at
++ * 0-5 C. Here the PMIC's hardware JEITA stays in charge, with the
++ * thresholds found on this unit: no charging below ~0 C or above ~58 C,
++ * float 4.10 V above ~45 C, and qcom_smbx holds the cold soft zone
++ * (~0-15 C) at 975 mA. The charger starts at 1.95 A; userspace can lower
++ * it through constant_charge_current.
++ */
++&battery {
++	constant-charge-current-max-microamp = <2000000>;
++};
++
++/*
+  * The 270 mOhm ESR in the battery profile was measured with the gauge current
+  * read at half scale (this QG is the 10 A variant, subtype 0x04). With the
+  * current fixed, the same 78.8 mV step is over 570 mA, i.e. ~138 mOhm.
+-- 
+2.51.0
+
