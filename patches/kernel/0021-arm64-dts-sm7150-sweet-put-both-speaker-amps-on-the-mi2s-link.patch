@@ -7,9 +7,10 @@ for the top amp (0x34, also the earpiece) and the right for the bottom one
 (0x35). Add the bottom amp to the playback link and name the two by
 position: the bottom one was prefixed "Microphone", which it isn't.
 
-Seen on hw: both amps report 'start success' at boot with this DTB, and
-the card exposes 'Top Speaker *' and 'Bottom Speaker *' controls. Stereo
-separation not yet confirmed by ear.
+Seen on hw (sweet, 2026-09-26): both amps report 'start success' at boot
+with this DTB, and the card exposes 'Top Speaker *' and 'Bottom Speaker *'
+controls. Played one channel at a time: left comes from the top speaker,
+right from the bottom one (heard by the owner).
 ---
 --- a/arch/arm64/boot/dts/qcom/sm7150-xiaomi-sweet.dts
 +++ b/arch/arm64/boot/dts/qcom/sm7150-xiaomi-sweet.dts

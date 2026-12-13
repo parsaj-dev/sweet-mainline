@@ -11,8 +11,13 @@ above them.
 
 Context on hw (sweet, phosh, 1080x2400@120): the UI feels laggy; pinning
 the GPU floor at 565 MHz was noticeably smoother (owner), which points at
-throughput. Seen on hw with this DTB alone (no floor tweak): the GPU now
-appears as an interconnect consumer and the UI is "much smoother" (owner).
+throughput. Seen on hw with this DTB alone (no floor tweak, 2026-09-26):
+the GPU now appears as an interconnect consumer and the UI is "much
+smoother" (owner). In the built DTB since r56.
+
+That is an impression, not a measurement: no frame times were taken
+before and after. The values are sc7180's, not read from sweet's
+downstream tables.
 ---
 --- a/arch/arm64/boot/dts/qcom/sm7150.dtsi
 +++ b/arch/arm64/boot/dts/qcom/sm7150.dtsi

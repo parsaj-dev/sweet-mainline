@@ -19,9 +19,14 @@ Two cheap PMIC enablements from the stock dtbo (entry 19):
   the zones are read-only telemetry and cannot throttle or power off the
   phone even if a sensor reads wrong.
 
-Seen on hw (r62, earlier revision with all eight sensors):
-/sys/class/leds/white:flash registers; the three dropped sensors read as
-above. This revision is compile-checked (W=1 dtb) only.
+Seen on hw (sweet, 2026-09-26, in a hand-installed DTB on r62, then
+built into r55): /sys/class/leds/white:flash registers and the torch
+lights (seen by the owner); the five thermistors read 31-34 C at room
+temperature. An earlier revision with all eight sensors gave the three
+readings above.
+
+Not seen: a flash strobe (only the torch), and the thermistors against
+a reference temperature.
 ---
 --- a/arch/arm64/boot/dts/qcom/sm7150-xiaomi-sweet.dts
 +++ b/arch/arm64/boot/dts/qcom/sm7150-xiaomi-sweet.dts

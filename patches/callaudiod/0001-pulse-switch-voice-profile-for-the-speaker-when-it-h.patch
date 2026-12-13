@@ -14,6 +14,16 @@ When the target port isn't on the sink during a call, pick the available
 voice profile that does (or, to disable, doesn't) contain the speaker port.
 At hang-up the switch back to the default profile drops the speaker, so the
 usual speaker-disable is skipped there: it would race that switch.
+
+Seen on hw (sweet, 2026-09-27, callaudiod 0.1.99 built on the phone),
+with callaudiocli and then from the dialer on a live call: call ->
+Voice Call (Earpiece); speaker on -> Voice Call (Speaker), both amps on;
+speaker off -> Earpiece; speaker on, then hang up -> HiFi with the
+speaker state off; the next call starts on the earpiece.
+
+Known: the "speaker is a profile" flag is set when the switch is asked
+for, not when PulseAudio confirms it. Only tried with PulseAudio and on
+this one card.
 ---
  src/cad-pulse.c | 118 +++++++++++++++++++++++++++++++++++++++++++++++-
  1 file changed, 117 insertions(+), 1 deletion(-)

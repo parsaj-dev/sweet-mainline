@@ -4,7 +4,7 @@ Date: Sat, 26 Sep 2026 13:46:00 -0400
 Subject: [PATCH] arm64: dts: qcom: sm7150-xiaomi-sweet: name the
  amplifier ACF firmware
 
-With 0012 the aw88261 driver binds the two AW88263S amps. Its component
+With the previous patch the aw88261 driver binds the two AW88263S amps. Its component
 probe then requests an ACF container and fails the whole sound card if
 the file is missing; the default name (aw88261_acf.bin) does not exist
 anywhere. Point both amps at Xiaomi's own ACF for this chip,
@@ -23,9 +23,11 @@ to be copied from the stock vendor partition
 
 Override appended via &label; no existing line is changed.
 
-Verified: sm7150-xiaomi-sweet.dtb builds; firmware-name is present on
-both amp nodes in the decompiled DTB.
-NOT verified on hardware.
+The DTB builds; firmware-name is present on both amp nodes in the
+decompiled DTB.
+
+Seen on hw (sweet, r62, 2026-09-26): with the file copied from the stock
+vendor image, the ACF loads on both amps and the sound card registers.
 ---
  arch/arm64/boot/dts/qcom/sm7150-xiaomi-sweet.dts | 15 +++++++++++++++
  1 file changed, 15 insertions(+)

@@ -1,4 +1,5 @@
 From: Parsa Jafari <parsajfri42@gmail.com>
+Date: Sun, 27 Sep 2026 12:00:00 -0600
 Subject: [PATCH] power: supply: qcom_smbx: add charge_behaviour (inhibit-charge) for bypass charging
 
 Expose POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR on the charger: "inhibit-charge"
@@ -9,9 +10,13 @@ keeps powering the system (bypass charging). Unlike writing 0 to "status"
 Also report the input voltage and current whenever the input is online, not
 only while charging: in bypass the input still carries the whole load.
 
-Seen on hw (sweet, r55 + this module): inhibit-charge -> status
-"Not charging", battery 0..-3 mA, USBIN 5.1 V / ~80 mA; auto -> charging
-~440 mA again.
+Seen on hw (sweet, 2026-09-27, r55 + this module, 5 V charger, screen
+off): inhibit-charge -> status "Not charging", battery 0..-3 mA, USBIN
+5.1 V / ~80 mA; auto -> charging ~440 mA again. Built into r56: a
+userspace charge limit that writes inhibit-charge at 70 % held the
+battery at -2 mA while plugged in.
+
+Not seen: inhibit-charge under a heavy load or at 9 V input.
 ---
 --- a/drivers/power/supply/qcom_smbx.c	2026-09-26 19:37:19.361824581 -0600
 +++ b/drivers/power/supply/qcom_smbx.c	2026-09-26 19:37:19.362824587 -0600

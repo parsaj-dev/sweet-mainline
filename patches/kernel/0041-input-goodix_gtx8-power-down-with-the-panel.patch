@@ -21,7 +21,16 @@ Without a "panel" property nothing changes.
 
 The follower API lives in DRM core, so add "depends on DRM || !DRM".
 
-Compile-checked (W=1). Unverified on hw.
+Compile-checked (W=1).
+
+On hw (sweet): built into r55 (2026-09-26) and every kernel since, with
+the DT patch that follows. The touchscreen works there, also after the
+screen has been off and on again.
+
+Not seen: the saving itself. The interrupt counts with the panel off
+were not read again after the change, and the log was not checked for a
+failed follower registration, so it is not shown that the controller
+really powers down.
 ---
 diff --git a/drivers/input/touchscreen/Kconfig b/drivers/input/touchscreen/Kconfig
 --- a/drivers/input/touchscreen/Kconfig

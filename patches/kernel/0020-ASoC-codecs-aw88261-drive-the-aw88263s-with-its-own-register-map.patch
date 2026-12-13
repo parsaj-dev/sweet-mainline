@@ -26,8 +26,11 @@ does.
 Seen on hw (Redmi Note 10 Pro, r62 + this as a hot-swapped module): before,
 every start failed ('check pll lock fail', 'check sysst fail'); after,
 'start success' on both amps and a test clip plays clean through the top
-speaker (heard by the owner). AW88261 (0x2113) paths are unchanged but
-untested (no hardware).
+speaker (heard by the owner). Built into r55 and every kernel since;
+both speakers heard, one at a time.
+
+Not seen: the AW88261 (0x2113). Its paths are meant to be unchanged, but
+there is no hardware here to try it on.
 ---
 --- a/sound/soc/codecs/aw88261.c
 +++ b/sound/soc/codecs/aw88261.c

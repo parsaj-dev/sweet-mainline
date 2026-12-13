@@ -1,3 +1,30 @@
+From: Parsa Jafari <parsajfri42@gmail.com>
+Date: Wed, 23 Sep 2026 12:30:00 -0600
+Subject: [PATCH] arm64: dts: qcom: sm7150-xiaomi-sweet: add the battery profile
+
+Give the fuel gauge what it needs to track charge (previous two
+patches): the 5020 mAh design capacity, OCV tables for six temperatures
+and the internal resistance, and link the gauge to the charger with
+power-supplies so it can take status and Full from it.
+
+sweet ships a cell from one of two vendors (NVT or Sunwoda). The vendor
+can only be told apart through a one-wire authentication chip, so the
+tables are the two discharge curves (qcom,pc-temp-v2-lut) of Xiaomi's
+downstream QG profiles, averaged and reduced to whole percent. They
+agree within a few mV over the usable range.
+
+Seen on hw (sweet, 2026-09-23, DTB byte-identical to this source): with
+the gauge patch the state of charge seeds at 17-19 %, which fits a
+rested 3.721 V.
+
+Known: the 270 mOhm internal resistance was measured on this unit
+(78.8 mV step for 285 mA of reported current), but the gauge current
+read half at the time, so the real value is about 138 mOhm. The
+ADC-range patch (0018) corrects both.
+
+Not seen: accuracy over a full discharge, or at any temperature other
+than about 25-32 C.
+---
 diff --git a/arch/arm64/boot/dts/qcom/sm7150-xiaomi-sweet.dts b/arch/arm64/boot/dts/qcom/sm7150-xiaomi-sweet.dts
 index 06707f0..ef52bc1 100644
 --- a/arch/arm64/boot/dts/qcom/sm7150-xiaomi-sweet.dts

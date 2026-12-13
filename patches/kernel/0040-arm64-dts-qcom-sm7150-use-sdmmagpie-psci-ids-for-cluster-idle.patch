@@ -23,9 +23,17 @@ across real 10-minute suspends.
 Entry/exit/residency values are unchanged: they already match the
 downstream table.
 
-Compile-checked (dtb, W=1). Unverified on hw: nothing here proves the
-firmware accepts the new IDs or that AOSS sleep follows (other votes can
-still hold CX). See contrib/efficiency/README.md for the check.
+Compile-checked (dtb, W=1).
+
+Seen on hw (sweet, 2026-09-26): boots and runs normally with these IDs,
+first from a boot-counted entry on r62, and in every kernel since r55.
+
+Not seen: AOSS sleep, or any change in the RPMh counters or in power
+draw; none was measured after the change, and other votes can still
+hold CX. The suspend path could not be tested: on sweet any CPU power
+collapse inside s2idle resets the phone, with these IDs and with the
+old ones alike (bisected 2026-09-27), so this patch neither causes nor
+fixes that.
 ---
 diff --git a/arch/arm64/boot/dts/qcom/sm7150.dtsi b/arch/arm64/boot/dts/qcom/sm7150.dtsi
 --- a/arch/arm64/boot/dts/qcom/sm7150.dtsi

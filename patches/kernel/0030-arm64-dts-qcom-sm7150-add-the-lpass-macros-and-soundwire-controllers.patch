@@ -49,11 +49,19 @@ state's output-high/low; mainline's wcd937x drives it through
 reset-gpios, and the old states (cdc_pdm_rx + output-high) fought that.
 Nothing referenced these two states before.
 
-Verification: sm7150-xiaomi-sweet, -tucana, -surya-tianma,
--davinci-samsung, -toco and google-sunfish DTBs build at W=1 with no new
-warnings. dtbs_check flags the macro nodes for the missing "dcodec"
-clock, since the sm8250 binding requires it; an sm7150-specific
-compatible would be the upstream answer. NOT verified on hardware.
+The sm7150-xiaomi-sweet, -tucana, -surya-tianma, -davinci-samsung, -toco
+and google-sunfish DTBs build at W=1 with no new warnings. dtbs_check
+flags the macro nodes for the missing "dcodec" clock, since the sm8250
+binding requires it; an sm7150-specific compatible would be the upstream
+answer.
+
+Seen on hw (sweet, r55, 2026-09-26/27, enabled by the next patch): the
+TX, RX and VA macros, both SoundWire masters and the WCD9375 bind without
+the dcodec vote; the TX slave attaches at once and the RX slave when
+playback starts; the microphone records and headphones play.
+
+Not seen: any other SM7150 board with these nodes enabled, and the
+macros' DMIC paths (sweet has no DMICs).
 ---
  arch/arm64/boot/dts/qcom/sm7150.dtsi | 168 ++++++++++++++++++++++++++++++++++-
  1 file changed, 164 insertions(+), 4 deletions(-)

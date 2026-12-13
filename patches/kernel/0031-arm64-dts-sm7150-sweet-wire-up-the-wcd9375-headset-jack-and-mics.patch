@@ -54,23 +54,34 @@ MultiMedia1 stays the amps' front end. q6asm-dai does not set
 use_dai_pcm_id, so ALSA device numbers follow the DAI-link order, and
 the merged /sound node lists these links after the speaker back end:
 expect hw:0,0 (MM1), hw:0,2 (MM2), hw:0,3 (MM3), hw:0,4 (MM4). Any
-link added later (contrib/voice 0036's CS-Voice) lands after them.
+link added later (the CS-Voice front end) lands after them.
 
 The sound node has no label, so it is extended with &{/sound}; the
 hunk sits after &remoteproc_mpss so it does not collide with appends at
 the end of the file.
 
-WARNING for testing: all of this joins the one existing card. If any
-of the macros, the SoundWire buses or the codec fails to probe, the
-whole card defers and the speaker link disappears with it. This needs
-0028 (built-in pinctrl) in the running kernel; the DTB alone is not
-enough.
+All of this joins the one existing card. If any of the macros, the
+SoundWire buses or the codec fails to probe, the whole card defers and
+the speaker link disappears with it. This needs the LPI pinctrl fix
+(built in) in the running kernel; the DTB alone is not enough.
 
-Verification: the DTB builds at W=1 with no new warnings. dtbs_check
-complains about the tx-port-mapping value 5 and the 11-entry channel map
-(the binding allows ports 1-4 and wants 12 entries), about the missing
-micbias4 (the WCD9375 has three) and about the macros' missing dcodec
-clock. NOT verified on hardware.
+The DTB builds at W=1 with no new warnings. dtbs_check complains about
+the tx-port-mapping value 5 and the 11-entry channel map (the binding
+allows ports 1-4 and wants 12 entries), about the missing micbias4 (the
+WCD9375 has three) and about the macros' missing dcodec clock.
+
+Seen on hw (sweet, r55, 2026-09-26/27):
+ - the card forms with MultiMedia1-4 and the speakers still work;
+ - bottom microphone: a 1 kHz tone from the speaker records clean at
+   -9 dBFS through TX SMIC MUX0 = ADC0, and speech played back was clear
+   to the owner (TX_DEC0 Volume 96, ADC1 Volume 16);
+ - headphones: the Headphone Jack and Mic Jack controls switch on at
+   plug-in, MBHC measures about 40-47 ohm (with "Impedance detect ramp
+   error" lines in the log), and tones were heard through them.
+
+Not seen: the headset microphone, the top microphone, the headset
+buttons and their thresholds, and the ALSA device numbers predicted
+above. The regulator floors were not read back.
 ---
  arch/arm64/boot/dts/qcom/sm7150-xiaomi-sweet.dts | 199 +++++++++++++++++++++++
  1 file changed, 199 insertions(+)

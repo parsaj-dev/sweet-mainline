@@ -15,12 +15,12 @@ reports faults, and with it requested the line fired at 1 Hz with nothing
 pending (seen on hw), which costs idle power. The pin keeps the stock
 pull-up state.
 
-Depends on the aw8695-haptics AW8624 register-map fix (optional interrupt
-and correct registers); the unpatched driver fails probe on this chip.
+Depends on the previous patch (AW8624 register map, optional interrupt);
+the unpatched driver fails probe on this chip.
 
-Seen on hw (r62, with an earlier revision that wired the IRQ): probes,
-f0 2032 calibrated, input device registered. This revision is
-compile-checked (W=1 dtb) only.
+Seen on hw (sweet, 2026-09-26, in a hand-installed DTB on r62, then
+built into r55): the driver probes, calibrates f0 at 203.2 Hz, registers
+the input device, and the phone vibrates (felt by the owner).
 ---
 --- a/arch/arm64/boot/dts/qcom/sm7150-xiaomi-sweet.dts
 +++ b/arch/arm64/boot/dts/qcom/sm7150-xiaomi-sweet.dts

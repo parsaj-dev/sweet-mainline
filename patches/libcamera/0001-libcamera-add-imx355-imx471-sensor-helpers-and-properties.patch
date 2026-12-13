@@ -14,8 +14,10 @@ Helpers (libipa):
   (com.qti.sensor.sweet_imx355.so, com.qti.sensor.sweet_imx471_front.so).
   Both clamp gain to 1..16x, compute code = 1024 - 1024 / gain, and cap
   the code at 960.
-- Black level 4096 (64 at 10 bits). A BlackLevel of 4096 in the tuning
-  file removed a green cast on hw.
+- Black level 4096 (64 at 10 bits). With a BlackLevel of 4096 in the
+  tuning file a green cast on the IMX471 went away on hw (one dim-room
+  frame before and one after, with different framing: likely, not
+  proven).
 
 Sensor properties:
 - unitCellSize: IMX355 1.12um, IMX471 1.0um. These are from Sony's public
@@ -25,7 +27,8 @@ Sensor properties:
   solid colour, colour bars, fade to grey, PN9).
 - sensorDelays: a guess, {2,1,2,2} like imx219. Nothing was measured.
 
-Unverified on hw. The gain model comes from vendor code. The delays and
+Unverified on hw: a libcamera with this patch was never built for or
+run on the phone. The gain model comes from vendor code. The delays and
 unit cells are not measured.
 ---
  src/ipa/libipa/camera_sensor_helper.cpp          | 32 ++++++++++++++++++

@@ -4,10 +4,14 @@ Date: Sat, 26 Sep 2026 19:23:35 -0600
 Subject: [PATCH] pulse: keep mic state in step with the source's mute flag
 
 mic_state was read from the source once (when unknown) and source CHANGE
-events were not subscribed, so after a profile switch, or a mute from
-anywhere else, it went stale. A mute request then looked like a no-op, the
-property never changed, and the dialer needed two taps and stopped updating.
-Sync mic_state from every new/changed source and emit the property on change.
+events were ignored, so after a profile switch, or a mute from anywhere
+else, it went stale. A mute request then looked like a no-op, the property
+never changed, and the dialer needed two taps and stopped updating. Sync
+mic_state from every new/changed source and emit the property on change.
+
+Seen on hw (sweet, 2026-09-27, with callaudiocli): a mute made with pactl
+behind callaudiod's back shows up as mic state off; one request unmutes;
+the next call starts in step; mute and unmute take one request each.
 ---
  src/cad-pulse.c | 32 +++++++++++++++++++++++++-------
  1 file changed, 25 insertions(+), 7 deletions(-)

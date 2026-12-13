@@ -30,11 +30,16 @@ Since the interrupt only reports faults, make it optional (binding too).
 
 The AW8695 path is unchanged. The binding gains the aw8624 compatible.
 
-Seen on hw (sweet, r62, earlier revision of this patch loaded by insmod):
-probes, "Read new f0: 2032", "Calibrated TRIM_LRA: 37", input device
-aw8695-haptics with FF, tagged vibra by feedbackd's udev rule; plus the
-1 Hz interrupt. The INTN-select/mask change and the optional interrupt
-are compile-checked (W=1, clang) only; physical vibration unconfirmed.
+Seen on hw (sweet, 2026-09-26, as a module on r62, then built into r55):
+the unpatched driver fails f0 detection (-22); with this it probes, reads
+f0 203.2 Hz ("Read new f0: 2032"), calibrates TRIM_LRA to 37 and
+registers the input device with FF, which feedbackd's udev rule tags as a
+vibra. An FF rumble vibrates the phone (felt by the owner). An earlier
+revision with the interrupt wired showed the 1 Hz interrupt.
+
+Not seen: that the 1 Hz interrupt is gone (the line is no longer
+requested on sweet, and nobody read the pin again), the interrupt path
+with INTN selected, and an AW8695 after this change (no hardware).
 ---
 --- a/Documentation/devicetree/bindings/input/awinic,aw8695-haptics.yaml
 +++ b/Documentation/devicetree/bindings/input/awinic,aw8695-haptics.yaml

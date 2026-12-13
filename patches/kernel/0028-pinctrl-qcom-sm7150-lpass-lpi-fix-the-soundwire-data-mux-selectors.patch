@@ -39,9 +39,13 @@ Left alone on purpose:
 Verification: derived-from-source (downstream sm6150-lpi.dtsi in MiCode
 Xiaomi_Kernel_OpenSource, blob 0ba90fc4). The gpio1 half matches a fix
 seen working on surya (woodyst/surya-pmos kernel/0038). Compiles at W=1
-(clang 23) with no warnings. NOT verified on sweet: this driver is
-built in (CONFIG_PINCTRL_SM7150_LPASS_LPI=y), so it needs a full kernel
-build, and nothing uses these pins until 0030/0031 are applied.
+(clang 23) with no warnings.
+
+Seen on hw (sweet, r55, 2026-09-26/27, with the LPASS macro and WCD9375
+patches): the TX SoundWire slave attaches, the codec probes and the bottom
+microphone records (gpio1); headphones play (gpio5, RX lane 1). Neither
+pin was tried without its fix on sweet, so this shows the new values
+work, not that the old ones fail here.
 ---
  drivers/pinctrl/qcom/pinctrl-sm7150-lpass-lpi.c | 4 ++--
  1 file changed, 2 insertions(+), 2 deletions(-)

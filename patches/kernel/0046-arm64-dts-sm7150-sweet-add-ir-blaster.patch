@@ -10,9 +10,12 @@ and no supply; toco and tucana describe the same thing with the mainline
 "ir-spi-led" binding. Enable spi8 with the IR LED, and give the pins the
 stock qupv3_se8_spi_active config (6 mA, no bias).
 
-Seen on hw (r62): spi8.0 binds to ir-spi and /dev/lirc0 is send-capable.
-Not yet seen: light from the LED. Its polarity (led-active-low) is not
-known from the stock DT and is assumed active-high.
+Seen on hw (sweet, r62, 2026-09-26): spi8.0 binds to ir-spi and
+/dev/lirc0 is send-capable.
+
+Not seen: light from the LED, or a device answering it. Nothing was ever
+sent at a receiver. The polarity (led-active-low) is not known from the
+stock DT and is assumed active-high.
 ---
 --- a/arch/arm64/boot/dts/qcom/sm7150-xiaomi-sweet.dts
 +++ b/arch/arm64/boot/dts/qcom/sm7150-xiaomi-sweet.dts

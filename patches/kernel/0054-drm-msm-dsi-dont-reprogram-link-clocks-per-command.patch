@@ -1,4 +1,5 @@
 From: Parsa Jafari <parsajfri42@gmail.com>
+Date: Sun, 27 Sep 2026 13:00:00 -0600
 Subject: [PATCH] drm/msm/dsi: don't reprogram the link clocks for every command once powered on
 
 msm_dsi_host_xfer_prepare() calls link_clk_set_rate() before every DCS
@@ -15,6 +16,13 @@ reports "Protocol error" on brightness writes; the slider steps and flickers.
 Same error rate at 60 and 120 Hz, and in HS and LP mode.
 
 Only set the rates when the host is not powered on yet.
+
+Seen on hw (sweet, r56, 2026-09-27), same test before and after: 20
+reads of actual_brightness gave 8 dsi_err_worker errors before and 0
+after; 30 brightness writes gave 11 before and 0 after; no DSI error
+since boot, and the slider no longer flickers or steps (owner, by eye).
+
+Not seen: any other panel, PLL (only the 10nm one) or command mode.
 ---
 --- a/drivers/gpu/drm/msm/dsi/dsi_host.c	2026-09-26 19:41:56.031343885 -0600
 +++ b/drivers/gpu/drm/msm/dsi/dsi_host.c	2026-09-26 19:41:56.033343896 -0600

@@ -25,11 +25,17 @@ Three small fixes found while wiring the WCD9375 on sm7150-xiaomi-sweet:
    writes one element past the static TX table. Clamp the entry count to
    the table size before reading, with a warning.
 
-Verification: compiles at W=1 (clang 23) with no warnings; modules built
-with vermagic 7.1.0-rc3-sm7150. NOT verified on hardware. Item 3 is
-reasoned from the code (11 enum entries in enum wcd937x_tx_sdw_channels
-vs a 12-entry DT property); the sweet DT in 0031 uses 11 entries, so it
-does not depend on this patch.
+Compiles at W=1 (clang 23) with no warnings.
+
+Seen on hw (sweet, r55, 2026-09-26/27): with this in the kernel the
+codec probes, the microphone records, and jack detection and headphones
+work.
+
+Not seen: any of the three fixes on its own. Nobody compared the log
+for the gpiod WARN before and after, no cross-connected plug was tried,
+and sweet's DT uses 11 channel entries, so the clamp never runs here.
+Item 3 is reasoned from the code (11 entries in enum
+wcd937x_tx_sdw_channels against a 12-entry DT property).
 ---
  sound/soc/codecs/wcd937x-sdw.c | 13 +++++++++++++
  sound/soc/codecs/wcd937x.c     | 11 ++++++++---

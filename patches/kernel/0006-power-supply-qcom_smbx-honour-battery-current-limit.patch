@@ -1,3 +1,25 @@
+From: Parsa Jafari <parsajfri42@gmail.com>
+Date: Wed, 23 Sep 2026 12:20:00 -0600
+Subject: [PATCH] power: supply: qcom_smbx: honour the battery's charge current limit
+
+Two small changes for SMB5 boards whose battery allows less than the
+driver's default:
+
+- The fast charge current was hard-coded at 1.95 A. Use the smaller of
+  that and the battery node's constant-charge-current-max-microamp.
+- Writing STATUS (input suspend) did not notify anyone, so a gauge
+  linked through power-supplies kept its old state. Call
+  power_supply_changed() after the write.
+
+Seen on hw (sweet, 2026-09-23, as a replaced module, then built in r53):
+with the DT's 1.5 A, FAST_CHARGE_CURRENT_CFG (0x1061) reads 0x1e, where
+it read 0x27 (1.95 A) before; the gauge's status follows an input
+suspend within a second.
+
+Known: a battery node without the property makes the minimum a negative
+error code, and a wrong value is written. The adjustable-current patch
+(0026) replaces this line and refuses to probe instead.
+---
 diff --git a/drivers/power/supply/qcom_smbx.c b/drivers/power/supply/qcom_smbx.c
 --- a/drivers/power/supply/qcom_smbx.c
 +++ b/drivers/power/supply/qcom_smbx.c

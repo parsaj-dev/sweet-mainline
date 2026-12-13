@@ -13,13 +13,13 @@ DAI, and ALSA never gets a card no matter what the ADSP does.
 
 Add the compatible and the I2C id.
 
-Verified: builds (clang 23, W=1, no warnings); modinfo shows the
-of:awinic,aw88263s and i2c:aw88263s aliases; vermagic
-7.1.0-rc3-sm7150.
-NOT verified on hardware: that the amps probe, read chip ID 0x2032,
-or play. The chip ID claim comes from the driver enum and the
-AW88263S strings in Xiaomi's aw882xx_pid_2032_acf.bin, not from a
-read on this unit.
+Builds at W=1 (clang 23) with no warnings; modinfo shows the
+of:awinic,aw88263s and i2c:aw88263s aliases.
+
+Seen on hw (sweet, r62, 2026-09-26): both amps bind (4-0034 and 4-0035),
+both read chip ID 0x2032, and the "Redmi Note 10 Pro" card registers.
+No sound yet with this patch alone: that needs the AW88263S register map
+and I2S format patch (0020).
 ---
  sound/soc/codecs/aw88261.c | 2 ++
  1 file changed, 2 insertions(+)
