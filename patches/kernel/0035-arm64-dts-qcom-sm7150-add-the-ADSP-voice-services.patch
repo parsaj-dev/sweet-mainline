@@ -23,7 +23,12 @@ ADSP at boot. But a board that links &q6voicedai into its sound card
 needs CONFIG_SND_SOC_QDSP6_Q6VOICE=m, or the whole card defers.
 
 Verification: sm7150-xiaomi-sweet.dtb builds at W=1 with no new dtc
-warnings, and the three nodes are in the output. Unverified on hardware.
+warnings, and the three nodes are in the output.
+
+Seen on hw (sweet, r55, 2026-09-27): the three services probe, the
+CS-Voice PCM exists (hw:0,7 on that kernel), and a real call carried
+voice both ways. The three compatibles have no DT binding yet
+(qcom,apr.yaml does not list them); that is needed before upstream.
 
 Signed-off-by: Parsa Jafari <parsajfri42@gmail.com>
 ---

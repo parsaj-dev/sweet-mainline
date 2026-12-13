@@ -1,3 +1,33 @@
+From: Parsa Jafari <parsajfri42@gmail.com>
+Date: Wed, 23 Sep 2026 12:00:00 -0600
+Subject: [PATCH] media: qcom: camss: sm7150: enable the CSIPHY0 clock for
+ every CSIPHY
+
+On SM7150 a sensor on CSIPHY1 or CSIPHY2 streams, the PHY latches lane
+activity, and the CSID sees no start of transmission and no packets: not
+one frame arrives. The CSID test pattern generator captures fine, so the
+path after the PHY works.
+
+Downstream (sdmmagpie-camera.dtsi) gives every csiphyN node
+CAM_CC_CSIPHY0_CLK as well as its own clock. Seen on hw (sweet,
+2026-09-23): with a sensor streaming and no frames, forcing
+camcc_csiphy0_clk on (CBCR 0xad06020 read 0x80000000, off) produced
+frames at once. Ruled out on the same unit first: refgen, the vendor
+CTRL7/CTRL0 pulse, a replay of the downstream D-PHY sequence, settle
+counts 4-255, CSID PHY_NUM_SEL 0-4, and the PHY rails in HPM.
+
+Rewrite the sm7150 CSIPHY resource table so CSIPHY1-3 enable csiphy0,
+csiphyN and csiphyN_timer, with the same rates on each. This also changes
+three things that are not the clock dependency and would be separate
+patches upstream: CSIPHY0 no longer lists cphy_rx_src and
+csiphy0_timer_src; CSIPHY2 loses its 19.2 MHz rate option; CSIPHY3 gets a
+rate on its own clock and a timer name the driver matches (it had neither,
+so its settle count came from a 0 Hz timer).
+
+Seen on hw with this patch (sweet, r53 and every kernel since): IMX355
+(CSIPHY2) and OV5675 (CSIPHY3) colour bars pixel-perfect, IMX471 (CSIPHY1)
+a real photo. CSIPHY0 itself has no sensor here and was not exercised.
+---
 diff --git a/drivers/media/platform/qcom/camss/camss.c b/drivers/media/platform/qcom/camss/camss.c
 --- a/drivers/media/platform/qcom/camss/camss.c
 +++ b/drivers/media/platform/qcom/camss/camss.c

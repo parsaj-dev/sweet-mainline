@@ -1,3 +1,32 @@
+From: Parsa Jafari <parsajfri42@gmail.com>
+Date: Thu, 17 Sep 2026 12:00:00 -0600
+Subject: [PATCH] media: i2c: imx471: backport the driver and add an OF match
+ table
+
+The Sony IMX471 driver went into mainline after the v7.1-rc3 tag this
+series sits on (be1589e567ae "media: i2c: imx471: Add Sony IMX471 image
+sensor driver", Intel and Kate Hsuan, with b272a1780e85 on top). It is
+ACPI-only there. sweet's front camera is an IMX471 on a device tree
+platform.
+
+This is that driver, unchanged except for what the older tree needs
+(devm_kzalloc(), the pad ops without the client info argument) and one
+addition: an of_device_id table matching "sony,imx471". The driver already
+handles its "vana" supply, reset GPIO and clock, so nothing else is needed
+to bind it from DT. Authors and copyright are the upstream ones; only the
+OF table is ours.
+
+Seen on hw (sweet): the sensor probes at 13-0010 (chip id read), streams
+1928x1088 RGGB10 on CSIPHY1, and libcamera 0.7.2 captures from it through
+the simple pipeline and softISP.
+
+Not carried: upstream has since fixed the width of
+IMX471_REG_DPGA_USE_GLOBAL_GAIN (3bfba69ee8f9, CCI_REG16 -> CCI_REG8).
+This copy still has the 16-bit write; the fix was not run on sweet. On a
+tree that already has the driver, only the OF table hunk is needed, and
+"sony,imx471" has no DT binding document yet. DVDD and DOVDD are not
+handled by the driver; on sweet they are always-on rails.
+---
 diff --git a/drivers/media/i2c/Kconfig b/drivers/media/i2c/Kconfig
 index 21a47fe..df4107b 100644
 --- a/drivers/media/i2c/Kconfig

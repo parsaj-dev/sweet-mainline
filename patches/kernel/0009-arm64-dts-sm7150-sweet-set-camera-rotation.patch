@@ -34,9 +34,12 @@ Evidence status:
 - IMX471: consistent with the only real frame so far. In the r53 selfie the
   top of the head is at the left edge of the raw 1928x1088 frame, which is
   what 270 predicts if the phone was held upright in portrait.
-- IMX355 and OV5675: derived only. No lit rear photo exists yet.
 - The DTB builds, and dtc shows rotation = <0x10e> on all three nodes.
-  This is unverified on hardware.
+- Seen on hw (sweet, r62, 2026-09-26): camera_sensor_rotation reads 270
+  on all three sensors. With the phone held upright, IMX471 and IMX355
+  raw frames have scene-up at the left edge, which is what 270 means.
+- OV5675: still derived only. The macro frame was out of focus at that
+  distance and settled nothing.
 
 ---
  arch/arm64/boot/dts/qcom/sm7150-xiaomi-sweet.dts | 37 ++++++++++++++++++++++

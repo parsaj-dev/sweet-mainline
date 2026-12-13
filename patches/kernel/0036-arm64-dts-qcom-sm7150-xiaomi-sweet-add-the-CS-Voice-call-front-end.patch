@@ -30,7 +30,12 @@ the q6voice-dais node has no driver and the sound card defers, losing
 speaker playback too.
 
 Verification: sm7150-xiaomi-sweet.dtb builds at W=1 with no new dtc
-warnings and has /sound/cs-voice-dai-link. Unverified on hardware.
+warnings and has /sound/cs-voice-dai-link.
+
+Seen on hw (sweet, r55, 2026-09-27): a real call with voice heard both
+ways; earpiece, speakerphone, mute and hang-up back to normal playback
+all work on a live call with the callaudiod patches. Headset in calls is
+not wired (no "RX_CODEC_DMA_RX_0 Voice Mixer CS-Voice" control).
 
 Signed-off-by: Parsa Jafari <parsajfri42@gmail.com>
 ---

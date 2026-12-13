@@ -1,3 +1,24 @@
+From: Parsa Jafari <parsajfri42@gmail.com>
+Date: Thu, 17 Sep 2026 12:00:00 -0600
+Subject: [PATCH] arm64: dts: qcom: sm7150-xiaomi-sweet: add three cameras
+
+Add the camera power rails, the WL2866D PMIC, and sensor nodes with their
+CSIPHY links for the front camera (IMX471, CSIPHY1), the rear ultrawide
+(IMX355, CSIPHY2) and the rear macro (OV5675, CSIPHY3). The comment block
+in the patch lists the rail map, which was read from sweet's downstream
+device tree and then corrected on the phone: the 2.8 V analogue rail is
+PM6150L GPIO 11, the 1.8 V I/O rail PM6150L GPIO 4, and the sensor I2C
+addresses are 0x10, 0x1a and 0x36.
+
+Seen on hw (sweet, r53, 2026-09-23): all three sensors probe and deliver
+frames through CSIPHY -> CSID -> VFE (needs the camss CSIPHY0 clock patch).
+
+Not done: the 108 MP main sensor (S5KHM2, no mainline driver) and the
+depth sensor, which shares CSIPHY3 with the macro through a switch that
+this patch holds on the macro side. The WL2866D node has no input
+supplies, and the IMX471's DVDD and DOVDD are not linked to the sensor
+node (always-on rails). rotation is <0> here; the rotation patch sets it.
+---
 diff --git a/arch/arm64/boot/dts/qcom/sm7150-xiaomi-sweet.dts b/arch/arm64/boot/dts/qcom/sm7150-xiaomi-sweet.dts
 index 74a1be6..b04002d 100644
 --- a/arch/arm64/boot/dts/qcom/sm7150-xiaomi-sweet.dts

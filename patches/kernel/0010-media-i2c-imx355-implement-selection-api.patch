@@ -24,8 +24,9 @@ Add get_selection:
 
 This is read-only and does not change what is written to the sensor.
 Compiled against sm7150-mainline v7.1_rc3 with clang W=1 and no warnings.
-Unverified on hardware: 'v4l2-ctl -d <imx355 subdev> --get-subdev-selection
-pad=0,target=crop' and libcamera no longer warning are the check.
+Seen on hw (sweet, r62, 2026-09-26): the imx355 subdev answers the
+native_size and crop selection targets. Not recorded: the libcamera
+warning being gone.
 
 ---
  drivers/media/i2c/imx355.c | 100 ++++++++++++++++++++++++++++++++++++++++++++

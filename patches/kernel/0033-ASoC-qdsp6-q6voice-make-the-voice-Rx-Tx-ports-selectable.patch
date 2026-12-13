@@ -20,7 +20,14 @@ both authored by Vincent Knecht and amended by Stephan Gerhold:
   ac98cfd30f25 ASoC: qdsp6: q6voice-dai: Add controls for voice rx and tx ports
 
 Verification (sweet series): applies after 0032 without changes and
-builds with clang 23 at W=1 with no warnings. Unverified on hardware.
+builds with clang 23 at W=1 with no warnings.
+
+Seen on hw (sweet, r55, 2026-09-27, with 0032-0036, q6voiced and the UCM
+in userspace/): a real incoming call with voice heard on both ends. The
+kernel logged the MVM passive session and "creating cvp: tx_port=120
+(afe 45111) rx_port=16 (afe 4096)", i.e. TX_CODEC_DMA_TX_3 and
+PRI_MI2S_RX. One CVD command (0x112c2) fails with error 1 at call setup
+and has done no harm so far.
 
 Signed-off-by: Vincent Knecht <vincent.knecht@mailoo.org>
 [use bool capture instead of enum similar to q6voice_start(),

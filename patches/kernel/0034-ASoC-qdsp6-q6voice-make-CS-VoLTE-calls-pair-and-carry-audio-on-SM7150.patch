@@ -40,8 +40,21 @@ mic reaching the far end with the Tx topology at NONE (0057), both on
 real VoLTE calls.
 
 Verification (sweet series): applies after 0033 (offsets only) and
-builds with clang 23 at W=1 with no warnings. Unverified on sweet
-hardware: no call has been placed on this unit.
+builds with clang 23 at W=1 with no warnings.
+
+Seen on hw (sweet, r55, 2026-09-27, with 0032-0036, q6voiced and the UCM
+in userspace/): a real incoming call with voice heard on both ends. The
+kernel logged the MVM passive session and "creating cvp: tx_port=120
+(afe 45111) rx_port=16 (afe 4096)", i.e. TX_CODEC_DMA_TX_3 and
+PRI_MI2S_RX. One CVD command (0x112c2) fails with error 1 at call setup
+and has done no harm so far.
+The defaults were used as they are here (session name "11C05000", Tx
+topology NONE). Echo cancellation and Bluetooth calls, which the surya
+port reports, were not tried on sweet.
+
+This is another author's work without their sign-off, from a repository
+with no licence file. It is carried here with credit so the series is
+complete; it is not ours to send upstream.
 
 [parsa: squashed the six surya-pmos patches above for the sweet series]
 Signed-off-by: Parsa Jafari <parsajfri42@gmail.com>

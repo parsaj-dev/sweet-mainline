@@ -41,7 +41,14 @@ driver).
 Verification (sweet series): applies without changes on top of
 v7.1_rc3 + 0001-0013, 0015-0019. With 0033 and 0034 on top,
 q6voice-common, q6mvm, q6cvp, q6cvs, q6voice and q6voice-dai build with
-clang 23 at W=1 with no warnings. Unverified on hardware.
+clang 23 at W=1 with no warnings.
+
+Seen on hw (sweet, r55, 2026-09-27, with 0032-0036, q6voiced and the UCM
+in userspace/): a real incoming call with voice heard on both ends. The
+kernel logged the MVM passive session and "creating cvp: tx_port=120
+(afe 45111) rx_port=16 (afe 4096)", i.e. TX_CODEC_DMA_TX_3 and
+PRI_MI2S_RX. One CVD command (0x112c2) fails with error 1 at call setup
+and has done no harm so far.
 
 Signed-off-by: Stephan Gerhold <stephan@gerhold.net>
 Signed-off-by: Nikita Travkin <nikita@trvn.ru>

@@ -1,3 +1,29 @@
+From: Parsa Jafari <parsajfri42@gmail.com>
+Date: Thu, 17 Sep 2026 12:00:00 -0600
+Subject: [PATCH] regulator: add a driver for the Will Semiconductor WL2866D
+ camera PMIC
+
+sweet powers its camera sensors from a WL2866D on i2c9 at 0x28: four LDOs,
+two DVDD (0.6 V + 6 mV steps) and two AVDD (1.2 V + 12.5 mV steps), one
+enable register. Mainline has no driver for it, so no sensor on that PMIC
+can come up.
+
+Add a regmap regulator driver in the shape of the mainline willsemi
+drivers. Register layout and voltage maps were read from Xiaomi's
+downstream sources (drivers/misc/wl2866d.c for sweet, and the sm8550
+regulator of the same name); the code is new. The chip has no usable id
+register, so there is no id check. Output discharge is switched on for all
+four rails at probe, as the vendor driver does.
+
+Seen on hw (sweet, 2026-09-17 onward): "wl2866d 9-0028" probes; IMX355
+comes up on LDO4 + LDO1 and OV5675 on LDO1, and all three cameras have
+captured frames with these rails since the r53 kernel (2026-09-23).
+
+Known gaps, for anyone taking this upstream: no DT binding document, no
+input (VIN) supplies modelled, the discharge setting is fixed, and the
+enable GPIO is left asserted when probe fails or the driver unbinds.
+LDO3 (the 108 MP main sensor's AVDD) has never been switched on.
+---
 diff --git a/drivers/regulator/Kconfig b/drivers/regulator/Kconfig
 index d71dac9..a211b75 100644
 --- a/drivers/regulator/Kconfig

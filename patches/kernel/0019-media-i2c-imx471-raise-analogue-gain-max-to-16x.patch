@@ -7,7 +7,9 @@ The driver capped it at 800 (4.57x); Xiaomi's stock CamX library for this
 module (sweet_imx471_front) goes to 960 (16x), as imx355 does. On sweet,
 libcamera's AGC pins at 800 in a dim room, so the cap costs ~1.8 stops.
 
-Unverified on hw: image quality at 16x.
+Mainline has the same change as 3942272da7f6 ("media: i2c: imx471: Set
+max analog gain to 960"); this patch is only needed on trees older than
+that. Unverified on hw: image quality at 16x.
 ---
 --- a/drivers/media/i2c/imx471.c	2026-09-26 16:17:44.353324352 -0600
 +++ b/drivers/media/i2c/imx471.c	2026-09-26 16:17:44.361843102 -0600

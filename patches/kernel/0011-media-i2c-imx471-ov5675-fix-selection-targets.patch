@@ -33,10 +33,14 @@ driver already gives for CROP_BOUNDS.
 
 Neither change writes to the sensor. Compiled with clang W=1, no warnings,
 on top of the r54 series (0001-0010, 0012, 0013, 0015-0018).
-Unverified on hardware. Check with:
+In the kernel running on sweet since 2026-09-26, but the check was never
+written down, so treat it as unverified on hardware:
   v4l2-ctl -d <imx471 subdev> --get-subdev-selection pad=0,target=crop
   v4l2-ctl -d <ov5675 subdev> --get-subdev-selection pad=0,target=native_size
 and the libcamera warning should be gone.
+
+The imx471 CROP fall-through to -EINVAL is still in mainline as of
+2026-12-12.
 
 ---
  drivers/media/i2c/imx471.c | 30 ++++++++++++++++++++++++++++--
