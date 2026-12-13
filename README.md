@@ -85,7 +85,7 @@ Where a pull request exists, prefer it and treat the patch here as a second conf
 ## Credits
 
 - The [sm7150-mainline](https://github.com/sm7150-mainline) team (Danila Tikhonov, David
-  Wronek, Jens Reidel and others): the SoC support, sweet's device tree and U-Boot.
+  Wronek, Aelin Reidel and others): the SoC support, sweet's device tree and U-Boot.
 - Stephan Gerhold, Vincent Knecht and the msm8916-mainline project: the Q6 Voice driver.
 - Eduardo García-Mádico Portabella ([surya-pmos](https://github.com/woodyst/surya-pmos),
   POCO X3 NFC, same SoC): the SM7150 call audio fixes (patch 0034 is his), and the port
