@@ -20,8 +20,8 @@
 # profile asking for more gets the maximum. Neither survives a reboot: the
 # port starts on the standard set and the charger on min(1.95 A, max).
 #
-# Needs the r62 kernel plus 0023 (DT) for the sets, 0025 for 9 V input and 0026
-# for the FCC knob. Without 0025, never select "fast" on a 9 V charger.
+# Needs 0023 (DT) for the sets, 0055 and 0025 for 9 V input and 0026 for the
+# FCC knob. Without 0055 and 0025, never select "fast" on a 9 V charger.
 #
 # Environment: SYS=<sysfs root>, PORT=port0.
 

@@ -23,6 +23,11 @@ Known gaps, for anyone taking this upstream: no DT binding document, no
 input (VIN) supplies modelled, the discharge setting is fixed, and the
 enable GPIO is left asserted when probe fails or the driver unbinds.
 LDO3 (the 108 MP main sensor's AVDD) has never been switched on.
+
+An earlier driver for the same chip exists in woodyst/surya-pmos
+(kernel/0041, dated 2026-07-17, signed off, written against the WL28661D
+datasheet). This one was written without knowing of it. For upstream,
+that one has the better claim; compare the two before sending either.
 ---
 diff --git a/drivers/regulator/Kconfig b/drivers/regulator/Kconfig
 index d71dac9..a211b75 100644

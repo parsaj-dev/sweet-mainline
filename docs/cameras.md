@@ -16,7 +16,9 @@ mainline `camss` driver, and libcamera lists all three.
 **1. A regulator driver for the camera PMIC.** Every sensor is powered by a Will
 Semiconductor **WL2866D**, a four-output LDO on I2C bus 9 with its enable on TLMM GPIO 30.
 Mainline has no driver for it. Patch 0001 adds one (two DVDD outputs, 0.6 V + 6 mV steps;
-two AVDD outputs, 1.2 V + 12.5 mV steps).
+two AVDD outputs, 1.2 V + 12.5 mV steps). The POCO X3 NFC port
+[surya-pmos](https://github.com/woodyst/surya-pmos) has its own, earlier driver for the
+same chip (`kernel/0041`); the one here was written without knowing of it.
 
 **2. The real power rails.** The 2.8 V analogue rail for the macro and front sensors is
 PM6150L GPIO 11 fed from `vreg_bob`; the 1.8 V I/O rail is PM6150L GPIO 4. The macro
@@ -59,7 +61,8 @@ change to the simple pipeline's AGC so exposure can grow past the default frame 
   on a kernel built from these patches with nothing loaded by hand.
 - IMX355 and OV5675 sensor test patterns come out pixel-exact.
 - Rotation 270 confirmed with an upright shot on IMX471 and IMX355.
-- libcamera 0.7.2 lists all three and captures through the software ISP.
+- Stock libcamera 0.7.2 (without the patches in `patches/libcamera/`) lists all three
+  and captures through the software ISP.
 
 ## Limits
 
@@ -69,8 +72,10 @@ change to the simple pipeline's AGC so exposure can grow past the default frame 
 - No autofocus. The macro module has an actuator (the vendor config names a DW9800V)
   that is not wired up.
 - The OV5675 rotation value comes from vendor data only.
-- The libcamera patches and the 0011 and 0019 kernel patches are less tested than the
-  rest; see the state column in the top-level README.
+- The two libcamera patches were only compiled on a PC. A libcamera carrying them was
+  never built for or run on the phone. The two tuning files were used on the phone.
+- 0011 runs in the phone's kernel, but its check was never written down. 0019: image
+  quality at 16x gain was not looked at. Each header says so.
 
 ## Capture without libcamera
 

@@ -52,9 +52,10 @@ The defaults were used as they are here (session name "11C05000", Tx
 topology NONE). Echo cancellation and Bluetooth calls, which the surya
 port reports, were not tried on sweet.
 
-This is another author's work without their sign-off, from a repository
-with no licence file. It is carried here with credit so the series is
-complete; it is not ours to send upstream.
+This is another author's work. surya-pmos publishes its kernel patches
+under GPL-2.0 (its NOTICE.md), but these six carry no sign-off. It is
+carried here with credit so the series is complete; it is not ours to
+send upstream.
 
 [parsa: squashed the six surya-pmos patches above for the sweet series.
  No Signed-off-by from me: the author has not signed the originals off,

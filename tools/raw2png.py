@@ -1,3 +1,5 @@
+# raw2png.py <in.raw> <width> <height> <RGGB|GRBG|BGGR|GBRG> <out.png> [frames-in-file]
+# 10-bit packed Bayer (pRAA, pgAA...) to a rough PNG. Takes the last frame. Needs numpy and Pillow.
 import sys, numpy as np
 from PIL import Image
 f, W, H, pat, out = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), sys.argv[4], sys.argv[5]

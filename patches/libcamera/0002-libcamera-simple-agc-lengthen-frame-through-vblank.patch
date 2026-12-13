@@ -48,7 +48,9 @@ IPA (simple):
 
 The line-for-line rule assumes the driver sets the exposure maximum to
 frame length minus a fixed margin when VBLANK changes, which imx471,
-imx355 and ov5675 do.
+imx355 and ov5675 do. The enable test cannot tell such a driver from one
+that keeps a fixed exposure maximum; on that kind of sensor the frame
+would be lengthened for nothing.
 
 Compile-checked only: x86_64 host build of v0.7.2 plus the eight
 postmarketOS patches and the imx355/imx471 helper patch, with

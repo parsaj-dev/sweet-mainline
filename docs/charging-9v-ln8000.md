@@ -59,7 +59,8 @@ fixes were later posted by others as
 - 9000 mV × 2000 mA contract held with the 0055 driver alone setting the OVP at boot,
   no userspace helper. USBIN 8.9 V, no detaches, LN8000 fault register clean through the
   transition.
-- Switching between the three capability sets renegotiates live, without a disconnect.
+- Switching between the standard and gentle sets renegotiates live, without a
+  disconnect. Selecting the fast set gives the 9 V contract.
 - Charging terminates at the 4.40 V float.
 
 ## What was not measured

@@ -68,6 +68,7 @@ a PCM.
 
 ## A note on 0034
 
-The surya-pmos repository has no licence file and its patches carry no sign-off. They
-modify GPL-2.0 kernel code, and they are kept here unchanged with their author named. They
-should go upstream from their author, not from here.
+surya-pmos puts its kernel patches under GPL-2.0 (its `NOTICE.md`). The six patches
+squashed into 0034 carry no `Signed-off-by` there, so they are kept here unchanged, with
+their author named and without a sign-off of mine. They should go upstream from their
+author, not from here.

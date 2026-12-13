@@ -14,7 +14,7 @@ It is an overlay on the [sm7150-mainline](https://github.com/sm7150-mainline/lin
 | | state | notes |
 |---|---|---|
 | **9 V USB PD charging** | seen on the phone | 9 V / 2 A contract holds. Root cause was an unknown charge pump chip (LN8000) cutting the input above 6.5 V. [Write-up](docs/charging-9v-ln8000.md) |
-| **Cameras** (front, ultrawide, macro) | seen on the phone | Raw capture and libcamera. New regulator driver, real power rails, and a missing clock. [Write-up](docs/cameras.md) |
+| **Cameras** (front, ultrawide, macro) | seen on the phone | Raw capture and stock libcamera. New regulator driver, real power rails, and a missing clock. The libcamera patches here are compiled only. [Write-up](docs/cameras.md) |
 | **Calls with audio** | seen on the phone | Both directions, speakerphone, mute. Kernel driver ported from msm8916-mainline and surya-pmos; device tree, audio profile and two callaudiod fixes are new. [Write-up](docs/calls.md) |
 | Charging and fuel gauge | seen on the phone | Charges to a 4.40 V float and reports Full; gauge counts charge. Gauge accuracy over a full discharge was not checked. |
 | Speakers, headphones, bottom mic | seen on the phone | AW88263S amplifiers, WCD9375 codec. Headset mic and top mic not tested. |
@@ -44,7 +44,8 @@ were disproved on the phone (0048, 0049).
 | 0044-0047 | haptics, IR, flash LED, thermistors |
 | 0051, 0054 | GPU memory bandwidth vote, display (DSI link clocks) |
 
-Each patch header says what it changes and how far it was tested. Kernel config needed on
+Each patch header says what it changes and how far it was tested (`r53`, `r62` and so on
+in the headers are the numbers of my own kernel builds). Kernel config needed on
 top of the postmarketOS `qcom-sm7150` config:
 
 ```
@@ -77,6 +78,9 @@ Where a pull request exists, prefer it and treat the patch here as a second conf
 - charging and fuel gauge: [sm7150-mainline/linux#64](https://github.com/sm7150-mainline/linux/pull/64)
 - speakers and microphone: [#65](https://github.com/sm7150-mainline/linux/pull/65)
 - CSIPHY0 clock: [#71](https://github.com/sm7150-mainline/linux/pull/71)
+- WL2866D camera regulator: [surya-pmos](https://github.com/woodyst/surya-pmos) has an
+  earlier, signed-off driver (`kernel/0041`). Patch 0001 here was written without knowing
+  of it.
 
 ## Credits
 
