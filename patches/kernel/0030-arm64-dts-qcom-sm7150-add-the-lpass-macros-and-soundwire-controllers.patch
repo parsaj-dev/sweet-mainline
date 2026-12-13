@@ -35,7 +35,8 @@ Sources, all cross-checked against each other:
 Clocks, and the one knowing deviation from downstream:
  - no LPASS_HW_DCODEC_VOTE: on sm7150 the ADSP does not answer that
    vote and the request times out (-110), failing the macro probe
-   (reported by the surya port). On sweet r62 the clock exists in
+   (reported by the surya port, github.com/woodyst/surya-pmos, whose
+   working LPASS layout this follows). On sweet r62 the clock exists in
    q6afecc and is never enabled; HW_MACRO is held by lpass_tlmm today.
  - RX macro on RX_CORE_MCLK/RX_CORE_NPL_MCLK: downstream rx_core_clk and
    rx_npl_clk are LPASS clk ids 0x30e/0x30f.

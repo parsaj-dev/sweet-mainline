@@ -56,8 +56,9 @@ This is another author's work without their sign-off, from a repository
 with no licence file. It is carried here with credit so the series is
 complete; it is not ours to send upstream.
 
-[parsa: squashed the six surya-pmos patches above for the sweet series]
-Signed-off-by: Parsa Jafari <parsajfri42@gmail.com>
+[parsa: squashed the six surya-pmos patches above for the sweet series.
+ No Signed-off-by from me: the author has not signed the originals off,
+ and this patch is not for sending on.]
 ---
  sound/soc/qcom/qdsp6/q6cvp.c          |   73 +++++++++++++++++++++++++++++++--
  sound/soc/qcom/qdsp6/q6cvp.h          |    1 

@@ -81,10 +81,13 @@ Where a pull request exists, prefer it and treat the patch here as a second conf
 ## Credits
 
 - The [sm7150-mainline](https://github.com/sm7150-mainline) team (Danila Tikhonov, David
-  Wronek, Jens/Aelin Reidel and others): the SoC support, sweet's device tree and U-Boot.
+  Wronek, Jens Reidel and others): the SoC support, sweet's device tree and U-Boot.
 - Stephan Gerhold, Vincent Knecht and the msm8916-mainline project: the Q6 Voice driver.
-- Eduardo García-Mádico Portabella ([surya-pmos](https://github.com/woodyst/surya-pmos)):
-  the SM7150 call audio fixes.
+- Eduardo García-Mádico Portabella ([surya-pmos](https://github.com/woodyst/surya-pmos),
+  POCO X3 NFC, same SoC): the SM7150 call audio fixes (patch 0034 is his), and the port
+  this one learned the most from: the SoundWire pin fix, the LPASS macro layout without
+  the dcodec vote, the hexagonrpcd fixes behind the sensors, and the UCM lessons about
+  routes during calls. If you have a surya, use his repository.
 - Intel and Kate Hsuan: the IMX471 driver.
 - [CFM880/nabu-iris](https://github.com/CFM880/nabu-iris): the Iris driver base used for
   video decode experiments (not in this repo yet).
